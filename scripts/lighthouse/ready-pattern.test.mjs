@@ -1,5 +1,5 @@
 // Lighthouse CI waits for `startServerReadyPattern` in the preview server's
-// output before collecting. LHCI compiles the pattern as `new RegExp(pattern, "gi")`.
+// output before collecting. LHCI compiles the pattern as `new RegExp(pattern, "i")`.
 // Under CI (or FORCE_COLOR) Vite wraps "Local" and the port in ANSI codes, so
 // a pattern that spans those codes (such as "Local:") never matches and LHCI
 // waits out its whole timeout.
@@ -19,13 +19,13 @@ const coloredBanner =
 const plainBanner = "\n  ➜  Local:   http://127.0.0.1:4102/\n";
 
 test("ready pattern matches the colorized Vite preview banner", () => {
-  assert.match(coloredBanner, new RegExp(pattern, "gi"));
+  assert.match(coloredBanner, new RegExp(pattern, "i"));
 });
 
 test("ready pattern matches the plain Vite preview banner", () => {
-  assert.match(plainBanner, new RegExp(pattern, "gi"));
+  assert.match(plainBanner, new RegExp(pattern, "i"));
 });
 
 test("ready pattern does not match output printed before the server listens", () => {
-  assert.doesNotMatch("> vite preview --host 127.0.0.1 --port 4102\n", new RegExp(pattern, "gi"));
+  assert.doesNotMatch("> vite preview --host 127.0.0.1 --port 4102\n", new RegExp(pattern, "i"));
 });
