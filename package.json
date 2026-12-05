@@ -37,7 +37,7 @@
     "test": "pnpm test:unit && pnpm test:local-build && pnpm test:lighthouse-ready",
     "test:unit": "vitest run --config vitest.config.ts",
     "test:local-build": "node --test scripts/local-build.test.mjs",
-    "test:lighthouse-ready": "node --test scripts/lighthouse/ready-pattern.test.mjs",
+    "test:lighthouse-ready": "node --test scripts/lighthouse/*.test.mjs",
     "test:fuzz": "vitest run --config vitest.config.ts tests/unit/security/authorityIntegrityFuzzing.spec.ts",
     "test:unit:coverage": "vitest run --config vitest.config.ts --coverage",
     "test:e2e": "playwright test tests/ui",

@@ -93,6 +93,18 @@ AIGCCore does not currently claim an in-app Tauri updater, automatic upgrade,
 downgrade, or rollback channel. A rollback is a manual reinstall of a separately
 qualified prior artifact and requires its own execution receipt.
 
+### Lighthouse
+
+Build the UI with `pnpm build:ui`, then run `pnpm exec lhci autorun`.
+Lighthouse writes reports to `.lighthouseci/`. In GitHub Actions, download
+them from the workflow run’s `lighthouse-reports` artifact.
+
+To publish a temporary public link, set the upload target for that run.
+
+```bash
+LHCI_UPLOAD__TARGET=temporary-public-storage pnpm exec lhci autorun
+```
+
 ## Status
 
 Active infrastructure development is focused on the governance kernel and its sole
