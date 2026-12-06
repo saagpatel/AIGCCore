@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- Eval reports from earlier builds fail `CHK.EVAL.REPORT_AND_GATES`: `DETERMINISM.PDF_CAPABLE_V1` now lists the evidence index CSV, policy snapshot and `BUNDLE_INFO.json` as evidence.
 - Vault layout: data lives in `generations/<name>/` with `meta/active_generation` as the commit point. Flat-layout vaults still open and migrate on their first key rotation.
 - `VaultStorage::write_blob` refuses to overwrite an existing blob.
 - `VaultStorage::create` refuses to create over an existing vault, and on macOS no longer falls back to a file key when the Keychain fails.

@@ -179,7 +179,9 @@ fn pdf_gate_rejects_implausible_csv_row_count() {
     let csv_path = root.join(INDEX_CSV);
     let csv = fs::read_to_string(&csv_path).unwrap();
     let header = csv.lines().next().unwrap();
-    let oversized = format!("{header}\n{}", "extra,,,,\n".repeat(10_000));
+    // One row past the row budget, while staying inside the CSV byte bound.
+    let pdf_len = fs::metadata(root.join(INDEX_PDF)).unwrap().len() as usize;
+    let oversized = format!("{header}\n{}", "e,,,,\n".repeat(pdf_len / 20 + 1));
     fs::write(csv_path, oversized).unwrap();
     EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
     let result = pdf_gate(&zip);
@@ -188,6 +190,30 @@ fn pdf_gate_rejects_implausible_csv_row_count() {
         result
             .message
             .contains("CSV row count exceeds the bundled PDF limit"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_csv_far_larger_than_its_pdf() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    let header = csv.lines().next().unwrap();
+    let pdf_len = fs::metadata(root.join(INDEX_PDF)).unwrap().len() as usize;
+    // A single row whose title alone is larger than the bound: few rows, many bytes.
+    let huge = format!("{header}\nx,,{},,\n", "\u{e9}".repeat(4 * pdf_len + 1024));
+    fs::write(csv_path, huge).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("its PDF allows"),
         "{}",
         result.message
     );
