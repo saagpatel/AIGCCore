@@ -2,7 +2,8 @@ use crate::error::{CoreError, CoreResult};
 use crate::eval::registry::{not_applicable_allowed, registry_v3, GateRegistry};
 use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
 use crate::evidenceos::render::{
-    extract_pdf_text, read_evidence_index_pdf_rows, render_evidence_index_pdf_rows,
+    extract_pdf_text, pdf_display_char, read_evidence_index_pdf_rows,
+    render_evidence_index_pdf_rows, EvidenceIndexPdfRow,
 };
 use crate::policy::types::PolicyMode;
 use crate::validator::{
@@ -400,27 +401,39 @@ fn check_bundled_evidence_index_pdf(
     if pdf_path != format!("{index}.pdf") {
         return Err("no deterministic renderer for this PDF".into());
     }
+    let bundled = read_zip_entry_bytes(zip, pdf_path)
+        .map_err(|error| format!("could not read PDF: {error}"))?;
+    // The separators and PDF layout operators alone account for at least 20 bytes per row
+    // on average, including the overhead of starting each page.
+    let max_rows = bundled.len() / 20;
     let csv_path = format!("{index}.csv");
     let csv = read_zip_entry_bytes(zip, &csv_path)
         .map_err(|error| format!("could not read {csv_path}: {error}"))?;
-    let rows = read_evidence_index_pdf_rows(&csv)
+    let rows = read_evidence_index_pdf_rows(&csv, max_rows)
         .map_err(|error| format!("could not parse {csv_path}: {error}"))?;
 
     let rendered = render_evidence_index_pdf_rows(&rows);
     if let Some(offset) = first_differing_byte(&rendered, &render_evidence_index_pdf_rows(&rows)) {
         return Err(format!("two renders first differ at byte offset {offset}"));
     }
-    let bundled = read_zip_entry_bytes(zip, pdf_path)
-        .map_err(|error| format!("could not read PDF: {error}"))?;
     if let Some(offset) = first_differing_byte(&rendered, &bundled) {
         return Err(format!(
             "bundled PDF first differs from the render at byte offset {offset}"
         ));
     }
     let shown = extract_pdf_text(&bundled).ok_or("could not extract shown PDF text")?;
+    check_pdf_artifact_ids(&rows, &shown)?;
+    Ok(format!(
+        "{pdf_path}: both renders from {csv_path} match the bundled PDF and show all {} artifact IDs",
+        rows.len()
+    ))
+}
+
+fn check_pdf_artifact_ids(rows: &[EvidenceIndexPdfRow], shown: &[String]) -> Result<(), String> {
     let mut shown = shown.iter();
-    for row in &rows {
-        let prefix = format!("{} | ", row.artifact_id);
+    for row in rows {
+        let displayed_id: String = row.artifact_id.chars().map(pdf_display_char).collect();
+        let prefix = format!("{displayed_id} | ");
         if row.artifact_id.is_empty() || !shown.any(|line| line.starts_with(&prefix)) {
             return Err(format!(
                 "missing artifact_id {:?} in shown PDF text",
@@ -428,10 +441,7 @@ fn check_bundled_evidence_index_pdf(
             ));
         }
     }
-    Ok(format!(
-        "{pdf_path}: both renders from {csv_path} match the bundled PDF and show all {} artifact IDs",
-        rows.len()
-    ))
+    Ok(())
 }
 
 fn first_differing_byte(left: &[u8], right: &[u8]) -> Option<usize> {
@@ -1060,6 +1070,20 @@ mod tests {
         let (result, message) = super::evaluate_pdf_determinism_gate(&bundle_zip).unwrap();
         assert_eq!(result, "NOT_APPLICABLE");
         assert_eq!(message, "No PDFs in self-audit bundle");
+    }
+
+    #[test]
+    fn pdf_text_check_reports_missing_artifact_id() {
+        let rows = super::read_evidence_index_pdf_rows(
+            b"artifact_id,artifact_sha256,title,tags,control_families\nmissing,,,,\n",
+            1,
+        )
+        .unwrap();
+        let shown = ["another | Title |  | ".to_string()];
+        assert_eq!(
+            super::check_pdf_artifact_ids(&rows, &shown).unwrap_err(),
+            "missing artifact_id \"missing\" in shown PDF text"
+        );
     }
 
     #[test]

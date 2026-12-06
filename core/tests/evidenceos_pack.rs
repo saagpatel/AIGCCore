@@ -73,6 +73,7 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
 }
 
 const INDEX_PDF: &str = "exports/evidenceos/deliverables/evidence_index.pdf";
+const INDEX_CSV: &str = "exports/evidenceos/deliverables/evidence_index.csv";
 
 fn pdf_gate(bundle_zip: &Path) -> GateRunResult {
     EvalRunner::new_v3()
@@ -85,11 +86,11 @@ fn pdf_gate(bundle_zip: &Path) -> GateRunResult {
 }
 
 #[test]
-fn pdf_gate_rebuilds_large_evidenceos_bundle_and_rejects_timestamped_pdf() {
+fn pdf_gate_rebuilds_large_bundle_and_rejects_pdf_edits_and_csv_drift() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");
     let zip = temp.path().join("bundle.zip");
-    let inputs = make_inputs_with_row_count(&root, 120).unwrap();
+    let inputs = make_inputs_with_rows(&root, "a_ev_0001", 120).unwrap();
     EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
     EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
     let result = pdf_gate(&zip);
@@ -99,6 +100,18 @@ fn pdf_gate_rebuilds_large_evidenceos_bundle_and_rejects_timestamped_pdf() {
 
     let path = root.join(INDEX_PDF);
     let original = fs::read_to_string(&path).unwrap();
+    let footer_digit_offset = original.find("(Page 1 of ").unwrap() + "(Page ".len();
+    let mut edited = original.as_bytes().to_vec();
+    edited[footer_digit_offset] = b'9';
+    fs::write(&path, &edited).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert_eq!(
+        result.message,
+        format!("{INDEX_PDF}: bundled PDF first differs from the render at byte offset {footer_digit_offset}")
+    );
+
     let (trailer, previous_xref) = original.rsplit_once("\nstartxref\n").unwrap();
     let previous_xref = previous_xref.lines().next().unwrap();
     let next_object: usize = trailer
@@ -128,6 +141,56 @@ fn pdf_gate_rebuilds_large_evidenceos_bundle_and_rejects_timestamped_pdf() {
             .message
             .contains(&format!("byte offset {object_offset}")));
     }
+
+    fs::write(&path, original).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let mut csv = fs::read_to_string(&csv_path).unwrap();
+    csv.push_str("extra,,,,\n");
+    fs::write(csv_path, csv).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result
+        .message
+        .contains("bundled PDF first differs from the render at byte offset"));
+}
+
+#[test]
+fn pdf_gate_accepts_artifact_ids_with_replaced_characters() {
+    for artifact_id in ["证据-1", "evidence\t1"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("bundle");
+        let zip = temp.path().join("bundle.zip");
+        let inputs = make_inputs_with_rows(&root, artifact_id, 1).unwrap();
+        EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "PASS", "{artifact_id:?}: {}", result.message);
+    }
+}
+
+#[test]
+fn pdf_gate_rejects_implausible_csv_row_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    let header = csv.lines().next().unwrap();
+    let oversized = format!("{header}\n{}", "extra,,,,\n".repeat(10_000));
+    fs::write(csv_path, oversized).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result
+            .message
+            .contains("CSV row count exceeds the bundled PDF limit"),
+        "{}",
+        result.message
+    );
 }
 
 #[test]
@@ -438,16 +501,17 @@ fn remove_evidence_authority(bundle_root: &Path) {
 }
 
 fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
-    make_inputs_with_row_count(bundle_root, 1)
+    make_inputs_with_rows(bundle_root, "a_ev_0001", 1)
 }
 
-fn make_inputs_with_row_count(
+fn make_inputs_with_rows(
     bundle_root: &Path,
+    first_artifact_id: &str,
     row_count: usize,
 ) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
     let input_bytes = b"evidence-input-bytes";
     let input_sha = sha256_hex(input_bytes);
-    let artifact_id = "a_ev_0001".to_string();
+    let artifact_id = first_artifact_id.to_string();
     let run_fingerprint = sha256_hex(format!("{}:{}", artifact_id, input_sha).as_bytes());
     let run_id = format!("r_{}", &run_fingerprint[..32]);
     let vault_id = "v_0001".to_string();

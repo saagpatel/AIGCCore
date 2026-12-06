@@ -88,14 +88,25 @@ pub(crate) struct EvidenceIndexPdfRow {
     control_families: String,
 }
 
-pub(crate) fn read_evidence_index_pdf_rows(csv: &[u8]) -> CoreResult<Vec<EvidenceIndexPdfRow>> {
+pub(crate) fn read_evidence_index_pdf_rows(
+    csv: &[u8],
+    max_rows: usize,
+) -> CoreResult<Vec<EvidenceIndexPdfRow>> {
     let mut reader = csv::Reader::from_reader(csv);
     if reader.headers()?.iter().ne(EVIDENCE_INDEX_HEADER) {
         return Err(CoreError::InvalidInput(
             "unexpected evidence index CSV header".into(),
         ));
     }
-    let mut rows = reader.deserialize().collect::<Result<Vec<_>, _>>()?;
+    let mut rows = Vec::new();
+    for row in reader.deserialize() {
+        if rows.len() == max_rows {
+            return Err(CoreError::InvalidInput(format!(
+                "CSV row count exceeds the bundled PDF limit of {max_rows} rows"
+            )));
+        }
+        rows.push(row?);
+    }
     sort_pdf_rows(&mut rows);
     Ok(rows)
 }
@@ -123,7 +134,10 @@ pub(crate) fn render_evidence_index_pdf_rows(rows: &[EvidenceIndexPdfRow]) -> Ve
             row.artifact_id, row.title, row.tags, row.control_families
         ));
     }
-    if lines.iter().any(|line| line.chars().any(replace_pdf_char)) {
+    if lines
+        .iter()
+        .any(|line| line.chars().any(|c| pdf_display_char(c) != c))
+    {
         lines.insert(2, PDF_REPLACEMENT_NOTICE.to_string());
     }
 
@@ -202,18 +216,21 @@ fn build_minimal_pdf(lines: &[String]) -> Vec<u8> {
     out
 }
 
-fn replace_pdf_char(c: char) -> bool {
-    c > '\u{ff}' || c.is_control()
+pub(crate) fn pdf_display_char(c: char) -> char {
+    if c > '\u{ff}' || c.is_control() {
+        '?'
+    } else {
+        c
+    }
 }
 
 fn escape_pdf_text(s: &str) -> String {
     let mut out = String::new();
-    for c in s.chars() {
+    for c in s.chars().map(pdf_display_char) {
         match c {
             '\\' => out.push_str("\\\\"),
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
-            c if replace_pdf_char(c) => out.push('?'),
             '\u{a0}'..='\u{ff}' => write!(out, "\\{:03o}", u32::from(c)).unwrap(),
             _ => out.push(c),
         }
