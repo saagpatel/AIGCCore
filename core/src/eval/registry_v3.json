@@ -201,7 +201,13 @@
         "both_renders_from_evidence_index_csv_match_bundled_bytes": true,
         "all_csv_artifact_ids_in_shown_text": true
       },
-      "evidence_required": ["exports/**/deliverables/*.pdf", "run_manifest.json"]
+      "evidence_required": [
+        "exports/**/deliverables/*.pdf",
+        "exports/**/deliverables/evidence_index.csv",
+        "inputs_snapshot/policy_snapshot.json",
+        "BUNDLE_INFO.json",
+        "run_manifest.json"
+      ]
     },
     {
       "gate_id": "EVIDENCEOS.OUTPUTS_PRESENT_V1",
