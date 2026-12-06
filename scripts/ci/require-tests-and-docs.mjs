@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 
 const hasRef = (ref) => {
   try {
@@ -32,6 +32,28 @@ const diff = execSync(`git diff --name-only ${baseRef}...HEAD`, { encoding: "utf
 const isProdCode = (file) =>
   /^(src|app|server|api)\//.test(file) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 const isTest = (file) => /^tests\//.test(file) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+const hasRustTest = (files) => {
+  if (files.some((file) => /(^|\/)tests\//.test(file))) return true;
+  try {
+    execFileSync(
+      "git",
+      [
+        "--literal-pathspecs",
+        "grep",
+        "-qE",
+        "^[[:space:]]*#\\[(cfg\\(test\\)|test)\\]",
+        "HEAD",
+        "--",
+        ...files,
+      ],
+      { stdio: "ignore" },
+    );
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+};
 const isDoc = (file) => /^docs\//.test(file) || /^openapi\//.test(file) || file === "README.md";
 const isApiSurface = (file) =>
   /^(src|app|server|api)\/.*(route|controller|handler|webhook|api|command)/.test(file);
@@ -41,13 +63,14 @@ const isAdr = (file) => /^docs\/adr\/\d{4}-.*\.md$/.test(file);
 
 const prodChanged = diff.some(isProdCode);
 const testsChanged = diff.some(isTest);
+const changedRustFiles = diff.filter((file) => file.endsWith(".rs"));
 const apiChanged = diff.some(isApiSurface);
 const docsChanged = diff.some(isDoc);
 const archChanged = diff.some(isArchChange);
 const adrChanged = diff.some(isAdr);
 
 const failures = [];
-if (prodChanged && !testsChanged)
+if (!testsChanged && (prodChanged || (changedRustFiles.length > 0 && !hasRustTest(changedRustFiles))))
   failures.push("Policy failure: production code changed without test updates.");
 if (apiChanged && !docsChanged)
   failures.push("Policy failure: API/command changes without docs/OpenAPI updates.");
