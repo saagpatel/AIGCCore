@@ -396,7 +396,7 @@ fn check_exports_layout(paths: &BTreeSet<String>) -> CheckResult {
     }
 }
 
-fn read_zip_entry_bytes<R: Read + Seek>(
+pub(crate) fn read_zip_entry_bytes<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     path: &str,
 ) -> CoreResult<Vec<u8>> {
@@ -423,7 +423,7 @@ fn read_zip_entry_bytes<R: Read + Seek>(
     Ok(out)
 }
 
-fn read_zip_entry_json<R: Read + Seek>(
+pub(crate) fn read_zip_entry_json<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     path: &str,
 ) -> CoreResult<serde_json::Value> {

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- EvidenceOS indexes paginate and wrap, and the PDF determinism gate checks bundled bytes and artifact IDs against the evidence index CSV.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.

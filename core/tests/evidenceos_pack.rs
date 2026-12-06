@@ -2,7 +2,7 @@ use aigc_core::audit::event::{Actor, AuditEvent};
 use aigc_core::audit::log::AuditLog;
 use aigc_core::determinism::json_canonical;
 use aigc_core::determinism::run_id::sha256_hex;
-use aigc_core::eval::runner::EvalRunner;
+use aigc_core::eval::runner::{EvalRunner, GateRunResult};
 use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, ArtifactHashRow};
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
@@ -70,6 +70,98 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
     assert!(gates
         .iter()
         .any(|g| g.gate_id == "EVIDENCEOS.MAPPING_REVIEW_PRESENT_V1" && g.result == "PASS"));
+}
+
+const INDEX_PDF: &str = "exports/evidenceos/deliverables/evidence_index.pdf";
+
+fn pdf_gate(bundle_zip: &Path) -> GateRunResult {
+    EvalRunner::new_v3()
+        .unwrap()
+        .run_all_for_bundle(bundle_zip, PolicyMode::STRICT)
+        .unwrap()
+        .into_iter()
+        .find(|gate| gate.gate_id == "DETERMINISM.PDF_CAPABLE_V1")
+        .unwrap()
+}
+
+#[test]
+fn pdf_gate_rebuilds_large_evidenceos_bundle_and_rejects_timestamped_pdf() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_row_count(&root, 120).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+    assert!(result.message.contains("evidence_index.csv"));
+    assert!(result.message.contains("120 artifact IDs"));
+
+    let path = root.join(INDEX_PDF);
+    let original = fs::read_to_string(&path).unwrap();
+    let (trailer, previous_xref) = original.rsplit_once("\nstartxref\n").unwrap();
+    let previous_xref = previous_xref.lines().next().unwrap();
+    let next_object: usize = trailer
+        .rsplit_once("/Size ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Append a valid incremental update with an Info object and a varying CreationDate.
+    for timestamp in ["D:20260101000000Z", "D:20260201000000Z"] {
+        let object_offset = original.len();
+        let info = format!("{next_object} 0 obj\n<< /CreationDate ({timestamp}) >>\nendobj\n");
+        let xref = object_offset + info.len();
+        let updated = format!(
+            "{original}{info}xref\n{next_object} 1\n{object_offset:010} 00000 n \ntrailer\n<< /Size {} /Root 1 0 R /Info {next_object} 0 R /Prev {previous_xref} >>\nstartxref\n{xref}\n%%EOF\n",
+            next_object + 1
+        );
+        fs::write(&path, updated).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "FAIL");
+        assert!(result.message.contains(INDEX_PDF));
+        assert!(result
+            .message
+            .contains(&format!("byte offset {object_offset}")));
+    }
+}
+
+#[test]
+fn pdf_gate_fails_closed_for_disabled_determinism_and_other_pdfs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let mut inputs = make_inputs(&root).unwrap();
+    inputs.policy_snapshot.determinism.pdf_determinism_enabled = false;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains(INDEX_PDF));
+    assert!(result.message.contains("disabled"));
+
+    inputs.policy_snapshot.determinism.pdf_determinism_enabled = true;
+    inputs.run_manifest.determinism.enabled = false;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains(INDEX_PDF));
+    assert!(result.message.contains("disabled"));
+    assert!(result.message.contains("run_manifest.json"));
+
+    inputs.run_manifest.determinism.enabled = true;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    fs::copy(root.join(INDEX_PDF), root.join("other.PDF")).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains("other.PDF"));
+    assert!(result.message.contains("no deterministic renderer"));
 }
 
 #[test]
@@ -346,6 +438,13 @@ fn remove_evidence_authority(bundle_root: &Path) {
 }
 
 fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
+    make_inputs_with_row_count(bundle_root, 1)
+}
+
+fn make_inputs_with_row_count(
+    bundle_root: &Path,
+    row_count: usize,
+) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
     let input_bytes = b"evidence-input-bytes";
     let input_sha = sha256_hex(input_bytes);
     let artifact_id = "a_ev_0001".to_string();
@@ -355,7 +454,7 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
     let pack_id = "evidenceos".to_string();
     let pack_version = "1.0.0".to_string();
 
-    let evidence_req = EvidenceOsRequest {
+    let mut evidence_req = EvidenceOsRequest {
         determinism_enabled: true,
         pack_id: pack_id.clone(),
         pack_version: pack_version.clone(),
@@ -389,6 +488,18 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
             }],
         }],
     };
+    for index in 2..=row_count {
+        let mut item = evidence_req.evidence_items[0].clone();
+        item.artifact_id = format!("a_ev_{index:04}");
+        item.title = format!("Evidence item {index:04}");
+        evidence_req.evidence_items.push(item);
+    }
+    if row_count > 1 {
+        let last = evidence_req.evidence_items.last_mut().unwrap();
+        last.artifact_id.push_str(&"-long".repeat(14));
+        last.title.push_str(" Café (evidence) \\ \"中国\"\r\nnext");
+        last.tags.push("Literal;semicolon".into());
+    }
     let pack_artifacts = generate_evidenceos_artifacts(&evidence_req)?;
 
     let audit_path = bundle_root.join("audit.ndjson");
@@ -436,14 +547,18 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
     let citations_bytes = json_canonical::to_canonical_bytes(&pack_artifacts.citations_map_json)?;
     let redactions_bytes = json_canonical::to_canonical_bytes(&pack_artifacts.redactions_map_json)?;
 
-    let mut hash_rows = vec![ArtifactHashRow {
-        artifact_id: artifact_id.clone(),
-        bundle_rel_path: String::new(),
-        sha256: input_sha.clone(),
-        bytes: input_bytes.len() as u64,
-        content_type: "text/plain".to_string(),
-        logical_role: "INPUT".to_string(),
-    }];
+    let mut hash_rows: Vec<_> = evidence_req
+        .evidence_items
+        .iter()
+        .map(|item| ArtifactHashRow {
+            artifact_id: item.artifact_id.clone(),
+            bundle_rel_path: String::new(),
+            sha256: item.artifact_sha256.clone(),
+            bytes: input_bytes.len() as u64,
+            content_type: "text/plain".to_string(),
+            logical_role: "INPUT".to_string(),
+        })
+        .collect();
     for (path, bytes, content_type) in &pack_artifacts.deliverables {
         hash_rows.push(ArtifactHashRow {
             artifact_id: format!("o:{}", path),
@@ -501,13 +616,17 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
                 enabled: true,
                 manifest_inputs_fingerprint: run_fingerprint,
             },
-            inputs: vec![ManifestArtifactRef {
-                artifact_id: artifact_id.clone(),
-                sha256: input_sha.clone(),
-                bytes: input_bytes.len() as u64,
-                mime_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-            }],
+            inputs: evidence_req
+                .evidence_items
+                .iter()
+                .map(|item| ManifestArtifactRef {
+                    artifact_id: item.artifact_id.clone(),
+                    sha256: item.artifact_sha256.clone(),
+                    bytes: input_bytes.len() as u64,
+                    mime_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                })
+                .collect(),
             outputs,
             model_calls: vec![],
             eval: EvalSummary {
@@ -536,22 +655,26 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
         },
         artifact_hashes_csv,
         artifact_list: ArtifactList {
-            artifacts: vec![ArtifactListEntry {
-                artifact_id,
-                sha256: input_sha,
-                bytes: input_bytes.len() as u64,
-                content_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-                classification: "Internal".to_string(),
-                tags: vec!["OPS".to_string()],
-                retention_policy_id: "ret_default".to_string(),
-            }],
+            artifacts: evidence_req
+                .evidence_items
+                .iter()
+                .map(|item| ArtifactListEntry {
+                    artifact_id: item.artifact_id.clone(),
+                    sha256: item.artifact_sha256.clone(),
+                    bytes: input_bytes.len() as u64,
+                    content_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                    classification: "Internal".to_string(),
+                    tags: item.tags.clone(),
+                    retention_policy_id: "ret_default".to_string(),
+                })
+                .collect(),
         },
         policy_snapshot: PolicySnapshot {
             policy_mode: PolicyMode::STRICT,
             determinism: DeterminismPolicy {
                 enabled: true,
-                pdf_determinism_enabled: false,
+                pdf_determinism_enabled: true,
             },
             export_profile: ExportProfile {
                 inputs: InputExportProfile::HASH_ONLY,

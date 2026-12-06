@@ -12,6 +12,13 @@ Purpose: Defines named evaluation gates that are executed by Core and recorded i
 
 ## Registry JSON (authoritative)
 
+For bundles with PDFs, `DETERMINISM.PDF_CAPABLE_V1` requires PDF determinism to be enabled in the
+policy snapshot and determinism to be enabled in the run manifest. It renders the EvidenceOS index
+twice from the bundled evidence index CSV, compares both renders byte for byte with the bundled
+PDF, and checks the decoded page text for every artifact ID. Disabled or missing determinism
+settings, PDFs the gate cannot rebuild, byte differences, and missing IDs fail the gate. Bundles
+without PDFs remain `NOT_APPLICABLE`.
+
 ```json
 {
   "registry_version": "gates_registry_v3",
@@ -199,13 +206,11 @@ Purpose: Defines named evaluation gates that are executed by Core and recorded i
       "severity": "MAJOR",
       "applies_to_policies": ["STRICT", "BALANCED"],
       "pass_criteria": {
-        "when_pdf_determinism_enabled": {
-          "pdf_metadata_fixed": true,
-          "pdf_ids_derived_from_run_id": true,
-          "fonts_pinned": true,
-          "if_no_pdfs": "NOT_APPLICABLE",
-          "if_all_pdfs_pdf_determinism_disabled": "NOT_APPLICABLE"
-        }
+        "if_no_pdfs": "NOT_APPLICABLE",
+        "if_pdf_determinism_disabled_or_missing": "FAIL",
+        "if_pdf_cannot_be_rebuilt": "FAIL",
+        "both_renders_from_evidence_index_csv_match_bundled_bytes": true,
+        "all_csv_artifact_ids_in_shown_text": true
       },
       "evidence_required": ["exports/**/deliverables/*.pdf", "run_manifest.json"]
     }

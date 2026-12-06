@@ -1,8 +1,13 @@
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::eval::registry::{not_applicable_allowed, registry_v3, GateRegistry};
 use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
+use crate::evidenceos::render::{
+    extract_pdf_text, read_evidence_index_pdf_rows, render_evidence_index_pdf_rows,
+};
 use crate::policy::types::PolicyMode;
-use crate::validator::{BundleValidator, ValidationSummary};
+use crate::validator::{
+    read_zip_entry_bytes, read_zip_entry_json, BundleValidator, ValidationSummary,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +59,7 @@ impl EvalRunner {
             (allowlist_result, allowlist_msg),
             (evidence_outputs_result, evidence_outputs_msg),
             (mapping_review_result, mapping_review_msg),
+            evaluate_pdf_determinism_gate(bundle_zip)?,
         ))
     }
 
@@ -242,6 +248,7 @@ fn map_validator_to_gates(
     allowlist_gate: (String, String),
     evidence_outputs_gate: (String, String),
     mapping_review_gate: (String, String),
+    pdf_determinism_gate: (String, String),
 ) -> Vec<GateRunResult> {
     let policy_str = match policy {
         PolicyMode::STRICT => "STRICT",
@@ -282,10 +289,7 @@ fn map_validator_to_gates(
                 summary.vault_crypto_message(),
             ),
             "DETERMINISM.ZIP_PACKAGING_V1" => summary.result_for_check("CHK.DETERMINISM.ZIP_RULES"),
-            "DETERMINISM.PDF_CAPABLE_V1" => (
-                "NOT_APPLICABLE".to_string(),
-                "No PDFs in self-audit bundle".to_string(),
-            ),
+            "DETERMINISM.PDF_CAPABLE_V1" => pdf_determinism_gate.clone(),
             "EVIDENCEOS.OUTPUTS_PRESENT_V1" => evidence_outputs_gate.clone(),
             "EVIDENCEOS.MAPPING_REVIEW_PRESENT_V1" => mapping_review_gate.clone(),
             _ => {
@@ -321,6 +325,120 @@ fn combined_check_result(summary: &ValidationSummary, check_ids: &[&str]) -> (St
         }
     }
     ("PASS".into(), "ok".into())
+}
+
+fn evaluate_pdf_determinism_gate(bundle_zip: &Path) -> CoreResult<(String, String)> {
+    let mut zip = ZipArchive::new(File::open(bundle_zip)?)
+        .map_err(|error| CoreError::Zip(error.to_string()))?;
+    let mut pdf_paths = Vec::new();
+    for name in zip.file_names() {
+        let name = name.map_err(|error| CoreError::Zip(error.to_string()))?;
+        if name
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"))
+        {
+            pdf_paths.push(name.into_owned());
+        }
+    }
+    let Some(pdf_path) = pdf_paths.first() else {
+        return Ok((
+            "NOT_APPLICABLE".into(),
+            "No PDFs in self-audit bundle".into(),
+        ));
+    };
+    if zip.has_duplicate_names() {
+        return Ok((
+            "FAIL".into(),
+            format!("{pdf_path}: bundle contains duplicate entry names"),
+        ));
+    }
+    let mut checked = Vec::new();
+    for pdf_path in pdf_paths {
+        match check_bundled_evidence_index_pdf(&mut zip, &pdf_path) {
+            Ok(message) => checked.push(message),
+            Err(error) => return Ok(("FAIL".into(), format!("{pdf_path}: {error}"))),
+        }
+    }
+    Ok(("PASS".into(), checked.join("\n")))
+}
+
+fn check_bundled_evidence_index_pdf(
+    zip: &mut ZipArchive<File>,
+    pdf_path: &str,
+) -> Result<String, String> {
+    let policy = read_zip_entry_json(zip, "inputs_snapshot/policy_snapshot.json")
+        .map_err(|error| format!("could not read policy_snapshot.json: {error}"))?;
+    if policy
+        .pointer("/determinism/pdf_determinism_enabled")
+        .and_then(Value::as_bool)
+        != Some(true)
+        || policy
+            .pointer("/determinism/enabled")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err("PDF determinism is disabled or missing in policy_snapshot.json".into());
+    }
+    let manifest = read_zip_entry_json(zip, "run_manifest.json")
+        .map_err(|error| format!("could not read run_manifest.json: {error}"))?;
+    if manifest
+        .pointer("/determinism/enabled")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err("determinism is disabled or missing in run_manifest.json".into());
+    }
+
+    let info = read_zip_entry_json(zip, "BUNDLE_INFO.json")
+        .map_err(|error| format!("could not read BUNDLE_INFO.json: {error}"))?;
+    let pack_id = info
+        .get("pack_id")
+        .and_then(Value::as_str)
+        .ok_or("missing pack_id in BUNDLE_INFO.json")?;
+    let index = format!("exports/{pack_id}/deliverables/evidence_index");
+    if pdf_path != format!("{index}.pdf") {
+        return Err("no deterministic renderer for this PDF".into());
+    }
+    let csv_path = format!("{index}.csv");
+    let csv = read_zip_entry_bytes(zip, &csv_path)
+        .map_err(|error| format!("could not read {csv_path}: {error}"))?;
+    let rows = read_evidence_index_pdf_rows(&csv)
+        .map_err(|error| format!("could not parse {csv_path}: {error}"))?;
+
+    let rendered = render_evidence_index_pdf_rows(&rows);
+    if let Some(offset) = first_differing_byte(&rendered, &render_evidence_index_pdf_rows(&rows)) {
+        return Err(format!("two renders first differ at byte offset {offset}"));
+    }
+    let bundled = read_zip_entry_bytes(zip, pdf_path)
+        .map_err(|error| format!("could not read PDF: {error}"))?;
+    if let Some(offset) = first_differing_byte(&rendered, &bundled) {
+        return Err(format!(
+            "bundled PDF first differs from the render at byte offset {offset}"
+        ));
+    }
+    let shown = extract_pdf_text(&bundled).ok_or("could not extract shown PDF text")?;
+    let mut shown = shown.iter();
+    for row in &rows {
+        let prefix = format!("{} | ", row.artifact_id);
+        if row.artifact_id.is_empty() || !shown.any(|line| line.starts_with(&prefix)) {
+            return Err(format!(
+                "missing artifact_id {:?} in shown PDF text",
+                row.artifact_id
+            ));
+        }
+    }
+    Ok(format!(
+        "{pdf_path}: both renders from {csv_path} match the bundled PDF and show all {} artifact IDs",
+        rows.len()
+    ))
+}
+
+fn first_differing_byte(left: &[u8], right: &[u8]) -> Option<usize> {
+    left.iter()
+        .zip(right)
+        .position(|(left, right)| left != right)
+        .or_else(|| (left.len() != right.len()).then_some(left.len().min(right.len())))
 }
 
 fn evaluate_offline_allowlist_gate(bundle_zip: &Path) -> CoreResult<(String, String)> {
@@ -765,6 +883,7 @@ mod tests {
             ("PASS".to_string(), "test".to_string()),
             ("PASS".to_string(), "test".to_string()),
             ("PASS".to_string(), "test".to_string()),
+            ("PASS".to_string(), "test".to_string()),
         )
     }
 
@@ -933,17 +1052,14 @@ mod tests {
 
     #[test]
     fn explicit_pdf_gate_keeps_its_not_applicable_semantics() {
-        let results = map_single_gate(
-            "DETERMINISM.PDF_CAPABLE_V1",
-            "MAJOR",
-            &["STRICT"],
-            PolicyMode::STRICT,
-        );
-
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].result, "NOT_APPLICABLE");
-        assert_eq!(results[0].severity, "MAJOR");
-        assert_eq!(results[0].message, "No PDFs in self-audit bundle");
+        let temp = tempfile::tempdir().unwrap();
+        let bundle_zip = temp.path().join("self_audit.zip");
+        zip::ZipWriter::new(std::fs::File::create(&bundle_zip).unwrap())
+            .finish()
+            .unwrap();
+        let (result, message) = super::evaluate_pdf_determinism_gate(&bundle_zip).unwrap();
+        assert_eq!(result, "NOT_APPLICABLE");
+        assert_eq!(message, "No PDFs in self-audit bundle");
     }
 
     #[test]
@@ -977,6 +1093,7 @@ mod tests {
                 &summary,
                 &registry,
                 policy,
+                ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),
