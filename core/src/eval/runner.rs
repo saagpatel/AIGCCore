@@ -409,9 +409,9 @@ fn check_bundled_evidence_index_pdf(
     let csv_path = format!("{index}.csv");
     let csv = read_zip_entry_bytes(zip, &csv_path)
         .map_err(|error| format!("could not read {csv_path}: {error}"))?;
-    // Every CSV byte maps to at most four PDF-side bytes' worth of input (a 4-byte UTF-8 character
-    // becomes one `?`; the SHA-256 column is offset by each row's layout operators), so a CSV far
-    // larger than its PDF cannot be the one it was rendered from. Bound it before rendering.
+    // Each displayed PDF character comes from at most four CSV bytes (a 4-byte UTF-8 character
+    // shows as one `?`), and each row's PDF layout bytes outweigh the CSV's SHA-256 column, so a
+    // CSV far larger than its PDF cannot be the one it was rendered from. Bound it before rendering.
     let max_csv_bytes = bundled.len().saturating_mul(4).saturating_add(1024);
     if csv.len() > max_csv_bytes {
         return Err(format!(
