@@ -56,16 +56,21 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
     {
         validate_identity_line_endings("citation artifact_id", &citation.artifact_id)?;
     }
+    for claim in &req.narrative_claims {
+        validate_identity_line_endings("claim_id", &claim.claim_id)?;
+    }
 
     let mut evidence_items: Vec<EvidenceItem> = req
         .evidence_items
         .iter()
         .cloned()
-        .map(EvidenceItem::normalized)
         .map(|mut item| {
+            // Normalize line endings before sorting and deduplicating, so CRLF and LF inputs
+            // produce identical bytes for multi-valued fields too.
             item.normalize_line_endings();
             item
         })
+        .map(EvidenceItem::normalized)
         .collect();
     evidence_items.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
     // Lock addendum 3.1: every text artifact Core writes uses LF line endings.

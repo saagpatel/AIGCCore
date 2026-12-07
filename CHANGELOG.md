@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- `generate_evidenceos_artifacts` rejects CR or LF in `artifact_id`, `artifact_sha256`, citation `artifact_id` and `claim_id` instead of rewriting them.
 - `render_evidence_index_pdf` takes the run ID used for the PDF document IDs.
 - Eval reports from earlier builds fail `CHK.EVAL.REPORT_AND_GATES`: `DETERMINISM.PDF_CAPABLE_V1` now lists the evidence index CSV, policy snapshot and `BUNDLE_INFO.json` as evidence.
 - EvidenceOS PDF indexes from earlier renderers fail the current byte-for-byte rebuild check.
@@ -26,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - EvidenceOS indexes paginate and wrap, and the PDF determinism gate checks bundled bytes and artifact IDs against the evidence index CSV.
-- Deterministic evidence index PDFs use epoch dates, run-derived IDs, and pinned Helvetica metrics. The gate compares both rebuilds incrementally, checks artifact IDs as separate fields, and rejects CSVs over 50,000 rows or 8 MiB. CSV and PDF exports normalize item line endings to LF.
+- Deterministic evidence index PDFs use epoch dates, run-derived IDs, and pinned Helvetica metrics. The gate compares both rebuilds incrementally, checks artifact IDs as separate fields, and rejects CSVs over 50,000 rows or 8 MiB. The Helvetica font carries a `/FontDescriptor` with its widths, and artifact IDs are shown injectively (`%XX` for characters the PDF cannot display). Text deliverables normalize display-text line endings to LF.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.

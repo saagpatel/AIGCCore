@@ -159,8 +159,10 @@ fn pdf_passes_external_validation_when_tool_is_available() {
     for (tool, args) in [("qpdf", &["--check"][..]), ("pdfinfo", &[][..])] {
         match Command::new(tool).args(args).arg(&path).output() {
             Ok(output) => {
+                // pdfinfo exits 0 after repairing many structural errors and only reports them on
+                // stderr, so a clean run must also be silent there.
                 assert!(
-                    output.status.success(),
+                    output.status.success() && output.stderr.is_empty(),
                     "{tool} exited with {}\n{}\n{}",
                     output.status,
                     String::from_utf8_lossy(&output.stdout),
@@ -174,4 +176,22 @@ fn pdf_passes_external_validation_when_tool_is_available() {
         }
     }
     eprintln!("skipping external PDF validation: neither qpdf nor pdfinfo is on PATH");
+}
+
+#[test]
+fn pdf_shows_distinct_artifact_ids_distinctly() {
+    use aigc_core::evidenceos::model::EvidenceItem;
+    let item = |id: &str| EvidenceItem {
+        artifact_id: id.to_string(),
+        artifact_sha256: "0".repeat(64),
+        title: "Same title".to_string(),
+        tags: vec![],
+        control_family_labels: vec![],
+    };
+    // These pairs would all display identically if IDs were shown with `?` replacements.
+    for (a, b) in [("证-1", "据-1"), ("a\t1", "a?1"), ("a%3F1", "a?1")] {
+        let left = render_evidence_index_pdf(&[item(a)], "r_test");
+        let right = render_evidence_index_pdf(&[item(b)], "r_test");
+        assert_ne!(left, right, "{a:?} and {b:?} render identically");
+    }
 }

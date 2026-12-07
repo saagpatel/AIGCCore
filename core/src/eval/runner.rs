@@ -2,7 +2,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::eval::registry::{not_applicable_allowed, registry_v3, GateRegistry};
 use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
 use crate::evidenceos::pdf::{
-    check_pdf_contract, pdf_display_char, read_evidence_index_pdf_rows,
+    check_pdf_contract, pdf_id_display, read_evidence_index_pdf_rows,
     render_evidence_index_pdf_rows, EvidenceIndexPdfRow, PdfPart, PdfTextRows, MAX_PDF_CSV_BYTES,
 };
 use crate::policy::types::PolicyMode;
@@ -489,7 +489,7 @@ fn compare_pdf_render(
 }
 
 fn check_pdf_artifact_id(csv_id: &str, shown_id: &str) -> Result<(), String> {
-    if csv_id.is_empty() || csv_id.chars().map(pdf_display_char).ne(shown_id.chars()) {
+    if csv_id.is_empty() || pdf_id_display(csv_id) != shown_id {
         return Err(format!("missing artifact_id {csv_id:?} in shown PDF text"));
     }
     Ok(())
