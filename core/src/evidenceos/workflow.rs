@@ -45,6 +45,17 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
             "run_id cannot be empty".to_string(),
         ));
     }
+    for item in &req.evidence_items {
+        validate_identity_line_endings("artifact_id", &item.artifact_id)?;
+        validate_identity_line_endings("artifact_sha256", &item.artifact_sha256)?;
+    }
+    for citation in req
+        .narrative_claims
+        .iter()
+        .flat_map(|claim| &claim.citations)
+    {
+        validate_identity_line_endings("citation artifact_id", &citation.artifact_id)?;
+    }
 
     let mut evidence_items: Vec<EvidenceItem> = req
         .evidence_items
@@ -271,6 +282,15 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
         mapping_review_rows: mapping_rows,
         missing_control_ids,
     })
+}
+
+fn validate_identity_line_endings(field: &str, value: &str) -> CoreResult<()> {
+    if value.contains(['\r', '\n']) {
+        return Err(CoreError::EvidenceOsValidation(format!(
+            "{field} cannot contain CR or LF"
+        )));
+    }
+    Ok(())
 }
 
 fn build_mapping_review_rows(

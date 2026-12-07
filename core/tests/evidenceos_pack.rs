@@ -268,6 +268,8 @@ fn pdf_gate_enforces_metadata_run_id_and_pinned_font() {
         .split_once(']')
         .unwrap()
         .0;
+    let (before_descriptor, descriptor_and_rest) = pdf.split_once("5 0 obj\n").unwrap();
+    let (descriptor, after_descriptor) = descriptor_and_rest.split_once("\nendobj\n").unwrap();
     for (modified, expected) in [
         (
             pdf.replace(dates, &" ".repeat(dates.len())),
@@ -290,6 +292,22 @@ fn pdf_gate_enforces_metadata_run_id_and_pinned_font() {
                 &" ".repeat(widths.len() + " /Widths []".len()),
             ),
             "pinned Helvetica widths",
+        ),
+        (
+            pdf.replace(" /FontDescriptor 5 0 R", ""),
+            "must reference the pinned Helvetica /FontDescriptor",
+        ),
+        (
+            pdf.replace(descriptor, "<< >>"),
+            "/FontDescriptor must contain exactly the pinned Helvetica metrics",
+        ),
+        (
+            pdf.replace("/StemV 88", "/StemV 89"),
+            "/FontDescriptor must contain exactly the pinned Helvetica metrics",
+        ),
+        (
+            format!("{before_descriptor}{after_descriptor}"),
+            "bundled PDF first differs",
         ),
     ] {
         assert_ne!(pdf, modified);
@@ -341,7 +359,7 @@ fn pdf_gate_rejects_moving_delimiter_text_between_fields() {
 }
 
 #[test]
-fn evidence_index_normalizes_item_line_endings_before_csv_and_pdf() {
+fn evidence_index_normalizes_display_line_endings_before_csv_and_pdf() {
     use aigc_core::evidenceos::render::{render_evidence_index_csv, render_evidence_index_pdf};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");
@@ -349,8 +367,8 @@ fn evidence_index_normalizes_item_line_endings_before_csv_and_pdf() {
     let inputs = make_inputs(&root).unwrap();
     EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
     let row = EvidenceItem {
-        artifact_id: "a_ev_0001\r\nx".into(),
-        artifact_sha256: "sha\r256".into(),
+        artifact_id: "a_ev_0001".into(),
+        artifact_sha256: "sha256".into(),
         title: "Network\r\nposture\rreport".into(),
         tags: vec!["tag\r\nvalue".into()],
         control_family_labels: vec!["label\rlong".into()],
@@ -360,8 +378,8 @@ fn evidence_index_normalizes_item_line_endings_before_csv_and_pdf() {
     let mut reader = csv::Reader::from_reader(csv.as_bytes());
     let record = reader.records().next().unwrap().unwrap();
     assert!(record.iter().eq([
-        "a_ev_0001\nx",
-        "sha\n256",
+        "a_ev_0001",
+        "sha256",
         "Network\nposture\nreport",
         "tag\nvalue",
         "label\nlong"
