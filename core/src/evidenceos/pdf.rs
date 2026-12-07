@@ -1,6 +1,7 @@
 use crate::error::{CoreError, CoreResult};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt::Write;
 
@@ -72,14 +73,35 @@ pub(crate) struct EvidenceIndexPdfRow {
 }
 
 impl EvidenceIndexPdfRow {
-    fn fields(&self) -> [&str; 4] {
+    fn fields(&self) -> [Cow<'_, str>; 4] {
         [
-            &self.artifact_id,
-            &self.title,
-            &self.tags,
-            &self.control_families,
+            pdf_id_display(&self.artifact_id),
+            Cow::Borrowed(&self.title),
+            Cow::Borrowed(&self.tags),
+            Cow::Borrowed(&self.control_families),
         ]
     }
+}
+
+/// The artifact ID as the PDF shows it. Unlike display text, it must stay injective: `%` and
+/// every character the PDF cannot show (outside Latin-1, or a control character) are written as
+/// `%XX` per UTF-8 byte, so two different IDs never look the same on the page.
+pub(crate) fn pdf_id_display(id: &str) -> Cow<'_, str> {
+    if id.chars().all(|c| c != '%' && pdf_display_char(c) == c) {
+        return Cow::Borrowed(id);
+    }
+    let mut out = String::with_capacity(id.len() * 3);
+    for c in id.chars() {
+        if c == '%' || pdf_display_char(c) != c {
+            let mut buf = [0u8; 4];
+            for byte in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
 pub(crate) fn read_evidence_index_pdf_rows(csv: &[u8]) -> CoreResult<Vec<EvidenceIndexPdfRow>> {
@@ -122,9 +144,11 @@ pub(crate) fn render_evidence_index_pdf_rows<E>(
     let mut replaced = false;
     for row in rows {
         let mut chars = 3 * FIELD_SEPARATOR.len();
-        for c in row.fields().into_iter().flat_map(str::chars) {
-            chars += 1;
-            replaced |= pdf_display_char(c) != c;
+        for field in row.fields() {
+            for c in field.chars() {
+                chars += 1;
+                replaced |= pdf_display_char(c) != c;
+            }
         }
         line_count += chars.div_ceil(PDF_WRAP_CHARS);
     }
@@ -176,7 +200,7 @@ pub(crate) fn render_evidence_index_pdf_rows<E>(
             if index != 0 {
                 writer.wrapped_text(FIELD_SEPARATOR, false)?;
             }
-            writer.wrapped_text(field, true)?;
+            writer.wrapped_text(&field, true)?;
         }
     }
     writer.finish_page()?;

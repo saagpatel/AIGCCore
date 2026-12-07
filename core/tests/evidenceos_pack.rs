@@ -396,6 +396,41 @@ fn evidence_index_normalizes_display_line_endings_before_csv_and_pdf() {
 }
 
 #[test]
+fn claim_ids_with_line_breaks_are_rejected_and_multivalued_fields_normalize_before_sorting() {
+    let mut req = EvidenceOsRequest {
+        determinism_enabled: true,
+        pack_id: "evidenceos".to_string(),
+        pack_version: "1.0.0".to_string(),
+        run_id: "r_claim_id".to_string(),
+        policy_mode: PolicyMode::STRICT,
+        enabled_capabilities: vec![],
+        evidence_items: vec![EvidenceItem {
+            artifact_id: "a_ev_0001".to_string(),
+            artifact_sha256: "0".repeat(64),
+            title: "Report".to_string(),
+            tags: vec!["a\nc".to_string(), "a\rb".to_string(), "a\r\nb".to_string()],
+            control_family_labels: vec!["Auditability".to_string()],
+        }],
+        narrative_claims: vec![NarrativeClaimInput {
+            claim_id: "C0001\r".to_string(),
+            text: "A claim.".to_string(),
+            citations: vec![CitationInput {
+                artifact_id: "a_ev_0001".to_string(),
+                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
+                locator: json!({"page_index": 0, "start_char": 0, "end_char": 5, "text_sha256": "0".repeat(64)}),
+            }],
+        }],
+    };
+    let error = generate_evidenceos_artifacts(&req).unwrap_err();
+    assert!(error.to_string().contains("claim_id"), "{error}");
+    req.narrative_claims[0].claim_id = "C0001".to_string();
+    let with_cr = generate_evidenceos_artifacts(&req).unwrap();
+    req.evidence_items[0].tags = vec!["a\nc".to_string(), "a\nb".to_string()];
+    let with_lf = generate_evidenceos_artifacts(&req).unwrap();
+    assert_eq!(with_cr.deliverables, with_lf.deliverables);
+}
+
+#[test]
 fn every_text_deliverable_is_lf_only_when_inputs_carry_cr() {
     let mut req = EvidenceOsRequest {
         determinism_enabled: true,

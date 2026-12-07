@@ -77,8 +77,8 @@ Determinism claims apply only when ALL are true:
 | `exports/**/deliverables/*.pdf`  | D1 or D2 | parse+canonical OR raw sha256 | D2 only if PDF determinism is enabled and the deterministic PDF pipeline is used |
 
 The deterministic EvidenceOS PDF uses standard-14 Helvetica with WinAnsiEncoding
-and explicit Adobe Core14 AFM widths. This pins the layout metrics without embedding
-a font program. It retains only the epoch creation and modification dates in
+explicit Adobe Core14 AFM widths and a matching `/FontDescriptor`. This pins the layout
+metrics without embedding a font program. It retains only the epoch creation and modification dates in
 `/Info` and derives both trailer IDs from the run ID.
 
 ---

@@ -23,12 +23,17 @@ CSV's displayed ID in row order.
 The bundled PDF's `/Info` contains exactly `/CreationDate` and `/ModDate`, each set to
 `D:19700101000000Z`. Both trailer IDs are the first 16 bytes of
 `SHA-256("aigc-pdf-id-v1:" + run_id)` in uppercase hexadecimal. The pinned font is standard-14
-Helvetica with explicit Adobe AFM widths and WinAnsiEncoding, without an embedded font program:
+Helvetica with explicit Adobe AFM widths, WinAnsiEncoding and an indirect `/FontDescriptor` built from
+the same AFM metrics (PDF 1.4 §5.5.1 gives the widths and the descriptor together), without an
+embedded font program:
 no host font is consulted at generation time, so the bytes cannot vary with installed fonts, which
 is what byte determinism (D2) needs. EvidenceOS has no D1 pipeline: its renderer is always
 deterministic, so a PDF with PDF determinism switched off is a misconfiguration and fails rather than
-being recorded as a D1 downgrade. EvidenceOS normalizes CRLF and lone CR to LF in item fields and
-narrative claims before writing any text deliverable.
+being recorded as a D1 downgrade. EvidenceOS rejects CR and LF in identity fields (`artifact_id`,
+`artifact_sha256`, citation `artifact_id`, `claim_id`) and normalizes CRLF and lone CR to LF in display
+text (titles, tags, control family labels, claim text) before writing any text deliverable. The PDF
+shows each artifact ID injectively: `%` and any character it cannot display are written as `%XX` per
+UTF-8 byte, so different IDs never look the same; the gate compares that form exactly.
 Bundles without PDFs remain `NOT_APPLICABLE`.
 
 ```json
