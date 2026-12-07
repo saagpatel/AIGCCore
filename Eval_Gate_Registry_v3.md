@@ -32,8 +32,9 @@ deterministic, so a PDF with PDF determinism switched off is a misconfiguration 
 being recorded as a D1 downgrade. EvidenceOS rejects CR and LF in identity fields (`artifact_id`,
 `artifact_sha256`, citation `artifact_id`, `claim_id`) and normalizes CRLF and lone CR to LF in display
 text (titles, tags, control family labels, claim text) before writing any text deliverable. The PDF
-shows each artifact ID injectively: `%` and any character it cannot display are written as `%XX` per
-UTF-8 byte, so different IDs never look the same; the gate compares that form exactly.
+shows each artifact ID injectively: `%`, any character it cannot display, and the no-break space and
+soft hyphen (which WinAnsi draws as a space and a hyphen) are written as `%XX` per UTF-8 byte, so
+different IDs are always drawn with different glyph sequences; the gate compares that form exactly.
 Bundles without PDFs remain `NOT_APPLICABLE`.
 
 ```json

@@ -83,16 +83,21 @@ impl EvidenceIndexPdfRow {
     }
 }
 
-/// The artifact ID as the PDF shows it. Unlike display text, it must stay injective: `%` and
-/// every character the PDF cannot show (outside Latin-1, or a control character) are written as
-/// `%XX` per UTF-8 byte, so two different IDs never look the same on the page.
+/// The artifact ID as the PDF shows it. Unlike display text, it must stay injective: `%`, every
+/// character the PDF cannot show (outside Latin-1, or a control character), and the two Latin-1
+/// characters WinAnsiEncoding draws with another character's glyph (no-break space as space, soft
+/// hyphen as hyphen) are written as `%XX` per UTF-8 byte, so different IDs are always drawn with
+/// different glyph sequences.
 pub(crate) fn pdf_id_display(id: &str) -> Cow<'_, str> {
-    if id.chars().all(|c| c != '%' && pdf_display_char(c) == c) {
+    fn encoded(c: char) -> bool {
+        c == '%' || c == '\u{a0}' || c == '\u{ad}' || pdf_display_char(c) != c
+    }
+    if !id.chars().any(encoded) {
         return Cow::Borrowed(id);
     }
     let mut out = String::with_capacity(id.len() * 3);
     for c in id.chars() {
-        if c == '%' || pdf_display_char(c) != c {
+        if encoded(c) {
             let mut buf = [0u8; 4];
             for byte in c.encode_utf8(&mut buf).bytes() {
                 out.push_str(&format!("%{byte:02X}"));

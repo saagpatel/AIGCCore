@@ -189,9 +189,20 @@ fn pdf_shows_distinct_artifact_ids_distinctly() {
         control_family_labels: vec![],
     };
     // These pairs would all display identically if IDs were shown with `?` replacements.
-    for (a, b) in [("证-1", "据-1"), ("a\t1", "a?1"), ("a%3F1", "a?1")] {
+    for (a, b) in [
+        ("证-1", "据-1"),
+        ("a\t1", "a?1"),
+        ("a%3F1", "a?1"),
+        ("a b", "a\u{a0}b"),
+        ("a-b", "a\u{ad}b"),
+    ] {
         let left = render_evidence_index_pdf(&[item(a)], "r_test");
         let right = render_evidence_index_pdf(&[item(b)], "r_test");
         assert_ne!(left, right, "{a:?} and {b:?} render identically");
     }
+    let shown = render_evidence_index_pdf(&[item("证-1")], "r_test");
+    assert!(
+        String::from_utf8_lossy(&shown).contains("(%E8%AF%81-1) Tj % field"),
+        "the ID is shown as %XX UTF-8 bytes"
+    );
 }
