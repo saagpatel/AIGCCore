@@ -11,14 +11,9 @@ pub struct EvidenceItem {
 
 impl EvidenceItem {
     pub(super) fn normalize_line_endings(&mut self) {
-        for field in [
-            &mut self.artifact_id,
-            &mut self.artifact_sha256,
-            &mut self.title,
-        ]
-        .into_iter()
-        .chain(&mut self.tags)
-        .chain(&mut self.control_family_labels)
+        for field in std::iter::once(&mut self.title)
+            .chain(&mut self.tags)
+            .chain(&mut self.control_family_labels)
         {
             if field.contains('\r') {
                 *field = field.replace("\r\n", "\n").replace('\r', "\n");

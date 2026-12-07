@@ -20,6 +20,9 @@ const FIELD_CONTINUATION: &str = " % continued";
 const PDF_FOOTER_POSITION: &str = "1 0 0 1 50 32 Tm\n";
 const EPOCH_DATE: &str = "(D:19700101000000Z)";
 const FONT_PREFIX: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 /Widths [";
+const FONT_DESCRIPTOR_REF: &str = " /FontDescriptor 5 0 R >>";
+// Adobe Core14 Helvetica AFM metrics (StdVW 88 supplies StemV). Flag 32 is Nonsymbolic.
+const HELVETICA_DESCRIPTOR: &str = "<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Ascent 718 /Descent -207 /CapHeight 718 /XHeight 523 /StemV 88 >>";
 
 // Adobe Core14 AFM, Helvetica, in WinAnsiEncoding order (codes 32 through 255).
 // WinAnsi maps unused codes in this range to bullet.
@@ -102,6 +105,7 @@ pub(crate) fn read_evidence_index_pdf_rows(csv: &[u8]) -> CoreResult<Vec<Evidenc
 #[derive(Clone, Copy)]
 pub(crate) enum PdfPart {
     Font,
+    FontDescriptor,
     Info,
     PageStream,
     Trailer,
@@ -142,8 +146,9 @@ pub(crate) fn render_evidence_index_pdf_rows<E>(
     writer.write(PdfPart::Other, "%PDF-1.4\n")?;
     writer.object(PdfPart::Other, "<< /Type /Catalog /Pages 2 0 R >>")?;
     let mut pages = String::from("<< /Type /Pages /Kids [");
+    // Objects 1–5 are the catalog, page tree, font, info, and font descriptor.
     for index in 0..page_count {
-        write!(pages, "{} 0 R ", 5 + 2 * index).unwrap();
+        write!(pages, "{} 0 R ", 6 + 2 * index).unwrap();
     }
     write!(pages, "] /Count {page_count} >>").unwrap();
     writer.object(PdfPart::Other, &pages)?;
@@ -152,12 +157,14 @@ pub(crate) fn render_evidence_index_pdf_rows<E>(
     for width in HELVETICA_WIDTHS {
         write!(font, "{width} ").unwrap();
     }
-    font.push_str("] >>");
+    font.push(']');
+    font.push_str(FONT_DESCRIPTOR_REF);
     writer.object(PdfPart::Font, &font)?;
     writer.object(
         PdfPart::Info,
         &format!("<< /CreationDate {EPOCH_DATE} /ModDate {EPOCH_DATE} >>"),
     )?;
+    writer.object(PdfPart::FontDescriptor, HELVETICA_DESCRIPTOR)?;
 
     for line in header {
         writer.start_line()?;
@@ -328,9 +335,9 @@ pub(crate) fn check_pdf_contract(
             }
         }
         PdfPart::Font => {
-            let widths = body
+            let (widths, descriptor_ref) = body
                 .strip_prefix(FONT_PREFIX)
-                .and_then(|body| body.strip_suffix("] >>"))
+                .and_then(|body| body.split_once(']'))
                 .ok_or("PDF font must use pinned Helvetica widths and WinAnsiEncoding")?;
             if widths
                 .split_whitespace()
@@ -338,6 +345,16 @@ pub(crate) fn check_pdf_contract(
                 .ne(HELVETICA_WIDTHS.map(Ok))
             {
                 return Err("PDF font must use pinned Helvetica widths and WinAnsiEncoding");
+            }
+            if descriptor_ref != FONT_DESCRIPTOR_REF {
+                return Err("PDF font must reference the pinned Helvetica /FontDescriptor");
+            }
+        }
+        PdfPart::FontDescriptor => {
+            if body != HELVETICA_DESCRIPTOR {
+                return Err(
+                    "PDF /FontDescriptor must contain exactly the pinned Helvetica metrics",
+                );
             }
         }
         PdfPart::Trailer => {
