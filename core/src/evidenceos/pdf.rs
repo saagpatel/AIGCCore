@@ -83,14 +83,13 @@ impl EvidenceIndexPdfRow {
     }
 }
 
-/// The artifact ID as the PDF shows it. Unlike display text, it must stay injective: `%`, every
-/// character the PDF cannot show (outside Latin-1, or a control character), and the two Latin-1
-/// characters WinAnsiEncoding draws with another character's glyph (no-break space as space, soft
-/// hyphen as hyphen) are written as `%XX` per UTF-8 byte, so different IDs are always drawn with
-/// different glyph sequences.
+/// The artifact ID as the PDF shows it. Encode `%`, the field delimiter character `|`, every
+/// character the PDF cannot show (outside Latin-1 or a control character), and the two Latin-1
+/// characters WinAnsiEncoding draws with another character's glyph (no-break space as space and
+/// soft hyphen as hyphen) as `%XX` per UTF-8 byte. This keeps IDs distinct and their boundary visible.
 pub(crate) fn pdf_id_display(id: &str) -> Cow<'_, str> {
     fn encoded(c: char) -> bool {
-        c == '%' || c == '\u{a0}' || c == '\u{ad}' || pdf_display_char(c) != c
+        matches!(c, '%' | '|' | '\u{a0}' | '\u{ad}') || pdf_display_char(c) != c
     }
     if !id.chars().any(encoded) {
         return Cow::Borrowed(id);
@@ -109,6 +108,7 @@ pub(crate) fn pdf_id_display(id: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Preserve the bundled CSV order for the PDF comparison.
 pub(crate) fn read_evidence_index_pdf_rows(csv: &[u8]) -> CoreResult<Vec<EvidenceIndexPdfRow>> {
     let mut reader = csv::Reader::from_reader(csv);
     if reader.headers()?.iter().ne(EVIDENCE_INDEX_HEADER) {
@@ -125,7 +125,6 @@ pub(crate) fn read_evidence_index_pdf_rows(csv: &[u8]) -> CoreResult<Vec<Evidenc
         }
         rows.push(row?);
     }
-    rows.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
     Ok(rows)
 }
 
@@ -464,6 +463,74 @@ fn decode_pdf_text(operator: &str, decoded: &mut String) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn pdf_shows_where_the_artifact_id_ends() {
+        let shown_row = |id: &str, title: &str| {
+            let row = EvidenceItem {
+                artifact_id: id.into(),
+                artifact_sha256: String::new(),
+                title: title.into(),
+                tags: vec![],
+                control_family_labels: vec![],
+            };
+            let pdf = render_evidence_index_pdf(&[row], "r_test");
+            let (_, stream) = std::str::from_utf8(&pdf)
+                .unwrap()
+                .split_once("\nstream\n")
+                .unwrap();
+            let (body, _) = stream.split_once(PDF_FOOTER_POSITION).unwrap();
+            let (_, row_text) = body.rsplit_once("\n0 -14 Td\n").unwrap();
+            row_text
+                .lines()
+                .map(|line| {
+                    let mut decoded = String::new();
+                    decode_pdf_text(line.strip_suffix(FIELD_END).unwrap_or(line), &mut decoded)
+                        .unwrap();
+                    decoded
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let pipe_in_id = shown_row("a | b", "c");
+        let pipe_in_title = shown_row("a", "b | c");
+        assert_ne!(pipe_in_id.concat(), pipe_in_title.concat());
+        assert_eq!(pipe_in_id[0], "a %7C b");
+        assert_eq!(pipe_in_title.concat(), "a | b | c |  | ");
+    }
+
+    #[test]
+    fn pdf_artifact_id_display_round_trips_without_delimiters() {
+        let mut seen = BTreeSet::new();
+        for id in [
+            "|",
+            " | ",
+            "%",
+            "%7C",
+            "%257C",
+            "a b",
+            "a\u{a0}b",
+            "a-b",
+            "a\u{ad}b",
+            "证据",
+            "e\0\t\n\r\u{85}",
+            "café | 证据%7C",
+        ] {
+            let shown = pdf_id_display(id);
+            assert!(!shown.contains('|'), "{id:?} displays as {shown:?}");
+            assert!(seen.insert(shown.clone()), "duplicate display {shown:?}");
+
+            let mut parts = shown.split('%');
+            let mut decoded = parts.next().unwrap().as_bytes().to_vec();
+            for part in parts {
+                let (escaped, literal) = part.split_at(2);
+                decoded.push(u8::from_str_radix(escaped, 16).unwrap());
+                decoded.extend_from_slice(literal.as_bytes());
+            }
+            assert_eq!(String::from_utf8(decoded).unwrap(), id);
+        }
+    }
 
     #[test]
     fn pdf_text_round_trips_escapes_and_wraps_fields_across_pages() {
@@ -496,7 +563,7 @@ mod tests {
         assert_eq!(
             shown,
             [vec![
-                id,
+                id.replace('|', "%7C"),
                 "Café (report) \\ ????".into(),
                 "tag".into(),
                 String::new()

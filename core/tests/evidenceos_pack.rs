@@ -171,6 +171,73 @@ fn pdf_gate_accepts_artifact_ids_with_replaced_characters() {
 }
 
 #[test]
+fn pdf_gate_rejects_a_raw_pipe_in_the_shown_artifact_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "a | b", 1).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+
+    let path = root.join(INDEX_PDF);
+    let pdf = fs::read_to_string(&path).unwrap();
+    let encoded = "(a %7C b) Tj % field";
+    assert!(pdf.contains(encoded));
+    // Pad with blank lines to preserve the stream length and xref offsets.
+    let modified = pdf.replacen(encoded, "(a | b) Tj % field\n\n", 1);
+    fs::write(path, modified).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_swapped_evidence_index_csv_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "a_ev_0001", 2).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+
+    let path = root.join(INDEX_CSV);
+    let original = fs::read(&path).unwrap();
+    // Use record offsets because the second row contains a quoted newline.
+    let starts: Vec<_> = csv::Reader::from_reader(original.as_slice())
+        .byte_records()
+        .map(|record| record.unwrap().position().unwrap().byte() as usize)
+        .collect();
+    let &[first, second] = starts.as_slice() else {
+        panic!("expected two CSV data rows");
+    };
+    let swapped = [
+        &original[..first],
+        &original[second..],
+        &original[first..second],
+    ]
+    .concat();
+    assert_ne!(original, swapped);
+    fs::write(path, swapped).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
 fn pdf_gate_rejects_csv_above_the_absolute_row_budget() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");

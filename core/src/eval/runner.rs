@@ -1134,6 +1134,13 @@ mod tests {
     }
 
     #[test]
+    fn pdf_text_check_requires_the_encoded_artifact_id() {
+        assert!(super::check_pdf_artifact_id("a | b", "a %7C b").is_ok());
+        assert!(super::check_pdf_artifact_id("a | b", "a | b").is_err());
+        assert!(super::check_pdf_artifact_id("a %7C b", "a %257C b").is_ok());
+    }
+
+    #[test]
     fn unmapped_gate_for_another_policy_is_not_executed() {
         let results = map_single_gate(
             "FUTURE.BALANCED_ONLY_V1",

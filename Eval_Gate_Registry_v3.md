@@ -15,10 +15,10 @@ Purpose: Defines named evaluation gates that are executed by Core and recorded i
 For bundles with PDFs, `DETERMINISM.PDF_CAPABLE_V1` requires `determinism.enabled` and
 `determinism.pdf_determinism_enabled` in `inputs_snapshot/policy_snapshot.json`, plus
 `determinism.enabled` in `run_manifest.json`, all set to `true`. The run manifest must also supply
-a nonempty `run_id`. The gate rebuilds the EvidenceOS index twice from the bundled CSV, up to
+a nonempty `run_id`. The gate rebuilds the EvidenceOS index twice in bundled CSV row order, up to
 50,000 data rows and 8 MiB. Each pass compares objects and pages with the bundled PDF as they are
 rendered and stops at the first mismatch. Each decoded artifact ID field must exactly match the
-CSV's displayed ID in row order.
+displayed ID from the corresponding CSV row.
 
 The bundled PDF's `/Info` contains exactly `/CreationDate` and `/ModDate`, each set to
 `D:19700101000000Z`. Both trailer IDs are the first 16 bytes of
@@ -32,9 +32,9 @@ deterministic, so a PDF with PDF determinism switched off is a misconfiguration 
 being recorded as a D1 downgrade. EvidenceOS rejects CR and LF in identity fields (`artifact_id`,
 `artifact_sha256`, citation `artifact_id`, `claim_id`) and normalizes CRLF and lone CR to LF in display
 text (titles, tags, control family labels, claim text) before writing any text deliverable. The PDF
-shows each artifact ID injectively: `%`, any character it cannot display, and the no-break space and
-soft hyphen (which WinAnsi draws as a space and a hyphen) are written as `%XX` per UTF-8 byte, so
-different IDs are always drawn with different glyph sequences; the gate compares that form exactly.
+shows each artifact ID injectively. The renderer writes `%`, the field delimiter character `|`, any
+character it cannot display, and the no-break space and soft hyphen as `%XX` per UTF-8 byte. The gate
+compares that form exactly.
 Bundles without PDFs remain `NOT_APPLICABLE`.
 
 ```json
