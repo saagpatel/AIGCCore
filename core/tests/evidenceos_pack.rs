@@ -2,7 +2,7 @@ use aigc_core::audit::event::{Actor, AuditEvent};
 use aigc_core::audit::log::AuditLog;
 use aigc_core::determinism::json_canonical;
 use aigc_core::determinism::run_id::sha256_hex;
-use aigc_core::eval::runner::EvalRunner;
+use aigc_core::eval::runner::{EvalRunner, GateRunResult};
 use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, ArtifactHashRow};
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
@@ -13,6 +13,7 @@ use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
 use aigc_core::policy::types::{InputExportProfile, NetworkMode, PolicyMode, ProofLevel};
 use aigc_core::validator::BundleValidator;
 use serde_json::json;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -70,6 +71,503 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
     assert!(gates
         .iter()
         .any(|g| g.gate_id == "EVIDENCEOS.MAPPING_REVIEW_PRESENT_V1" && g.result == "PASS"));
+}
+
+const INDEX_PDF: &str = "exports/evidenceos/deliverables/evidence_index.pdf";
+const INDEX_CSV: &str = "exports/evidenceos/deliverables/evidence_index.csv";
+
+fn pdf_gate(bundle_zip: &Path) -> GateRunResult {
+    EvalRunner::new_v3()
+        .unwrap()
+        .run_all_for_bundle(bundle_zip, PolicyMode::STRICT)
+        .unwrap()
+        .into_iter()
+        .find(|gate| gate.gate_id == "DETERMINISM.PDF_CAPABLE_V1")
+        .unwrap()
+}
+
+#[test]
+fn pdf_gate_rebuilds_large_bundle_and_rejects_pdf_edits_and_csv_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "a_ev_0001", 120).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+    assert!(result.message.contains("evidence_index.csv"));
+    assert!(result.message.contains("120 artifact IDs"));
+
+    let path = root.join(INDEX_PDF);
+    let original = fs::read_to_string(&path).unwrap();
+    let footer_digit_offset = original.find("(Page 1 of ").unwrap() + "(Page ".len();
+    let mut edited = original.as_bytes().to_vec();
+    edited[footer_digit_offset] = b'9';
+    fs::write(&path, &edited).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert_eq!(
+        result.message,
+        format!("{INDEX_PDF}: bundled PDF first differs from the render at byte offset {footer_digit_offset}")
+    );
+
+    let (trailer, previous_xref) = original.rsplit_once("\nstartxref\n").unwrap();
+    let previous_xref = previous_xref.lines().next().unwrap();
+    let next_object: usize = trailer
+        .rsplit_once("/Size ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Append a valid incremental update with a replacement Info object and varying CreationDate.
+    for timestamp in ["D:20260101000000Z", "D:20260201000000Z"] {
+        let object_offset = original.len();
+        let info = format!("{next_object} 0 obj\n<< /CreationDate ({timestamp}) >>\nendobj\n");
+        let xref = object_offset + info.len();
+        let updated = format!(
+            "{original}{info}xref\n{next_object} 1\n{object_offset:010} 00000 n \ntrailer\n<< /Size {} /Root 1 0 R /Info {next_object} 0 R /Prev {previous_xref} >>\nstartxref\n{xref}\n%%EOF\n",
+            next_object + 1
+        );
+        fs::write(&path, updated).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "FAIL");
+        assert!(result.message.contains(INDEX_PDF));
+        assert!(result
+            .message
+            .contains(&format!("byte offset {object_offset}")));
+    }
+
+    fs::write(&path, original).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let mut csv = fs::read_to_string(&csv_path).unwrap();
+    csv.push_str("extra,,,,\n");
+    fs::write(csv_path, csv).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result
+        .message
+        .contains("bundled PDF first differs from the render at byte offset"));
+}
+
+#[test]
+fn pdf_gate_accepts_artifact_ids_with_replaced_characters() {
+    for artifact_id in ["证据-1", "evidence\t1"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("bundle");
+        let zip = temp.path().join("bundle.zip");
+        let inputs = make_inputs_with_rows(&root, artifact_id, 1).unwrap();
+        EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "PASS", "{artifact_id:?}: {}", result.message);
+    }
+}
+
+#[test]
+fn pdf_gate_rejects_a_raw_pipe_in_the_shown_artifact_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "a | b", 1).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+
+    let path = root.join(INDEX_PDF);
+    let pdf = fs::read_to_string(&path).unwrap();
+    let encoded = "(a %7C b) Tj % field";
+    assert!(pdf.contains(encoded));
+    // Pad with blank lines to preserve the stream length and xref offsets.
+    let modified = pdf.replacen(encoded, "(a | b) Tj % field\n\n", 1);
+    fs::write(path, modified).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_swapped_evidence_index_csv_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "a_ev_0001", 2).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+
+    let path = root.join(INDEX_CSV);
+    let original = fs::read(&path).unwrap();
+    // Use record offsets because the second row contains a quoted newline.
+    let starts: Vec<_> = csv::Reader::from_reader(original.as_slice())
+        .byte_records()
+        .map(|record| record.unwrap().position().unwrap().byte() as usize)
+        .collect();
+    let &[first, second] = starts.as_slice() else {
+        panic!("expected two CSV data rows");
+    };
+    let swapped = [
+        &original[..first],
+        &original[second..],
+        &original[first..second],
+    ]
+    .concat();
+    assert_ne!(original, swapped);
+    fs::write(path, swapped).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_csv_above_the_absolute_row_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    let header = csv.lines().next().unwrap();
+    let mut oversized = format!("{header}\n");
+    for id in 0..50_001 {
+        writeln!(oversized, "{id},,,,").unwrap();
+    }
+    fs::write(csv_path, oversized).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result
+            .message
+            .contains("CSV row count exceeds the PDF rebuild budget of 50000 rows"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_csv_above_the_absolute_byte_budget() {
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+
+    let oversized_zip = temp.path().join("oversized.zip");
+    let mut original = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+    let mut oversized = zip::ZipWriter::new(fs::File::create(&oversized_zip).unwrap());
+    for index in 0..original.len() {
+        let entry = original.by_index(index).unwrap();
+        if entry.name().unwrap() != INDEX_CSV {
+            oversized.raw_copy_file(entry).unwrap();
+            continue;
+        }
+        // Store the oversized CSV so its compression ratio stays within ZIP limits.
+        oversized
+            .start_file(
+                INDEX_CSV,
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        oversized
+            .write_all(b"artifact_id,artifact_sha256,title,tags,control_families\nx,,")
+            .unwrap();
+        let title = [b'x'; 8192];
+        for _ in 0..1024 {
+            oversized.write_all(&title).unwrap();
+        }
+        oversized.write_all(b",,\n").unwrap();
+    }
+    oversized.finish().unwrap();
+    let result = pdf_gate(&oversized_zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result
+            .message
+            .contains("exceeds the PDF rebuild budget of 8388608 bytes"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_enforces_metadata_run_id_and_pinned_font() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    assert_eq!(pdf_gate(&zip).result, "PASS");
+
+    let pdf_path = root.join(INDEX_PDF);
+    let pdf = fs::read_to_string(&pdf_path).unwrap();
+    let dates = "/CreationDate (D:19700101000000Z) /ModDate (D:19700101000000Z)";
+    let hash = sha256_hex(format!("aigc-pdf-id-v1:{}", inputs.run_manifest.run_id).as_bytes());
+    let other_hash = sha256_hex(b"aigc-pdf-id-v1:r_different");
+    let widths = pdf
+        .split_once(" /Widths [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    let (before_descriptor, descriptor_and_rest) = pdf.split_once("5 0 obj\n").unwrap();
+    let (descriptor, after_descriptor) = descriptor_and_rest.split_once("\nendobj\n").unwrap();
+    for (modified, expected) in [
+        (
+            pdf.replace(dates, &" ".repeat(dates.len())),
+            "exactly the epoch",
+        ),
+        (
+            pdf.replace(dates, &format!("{dates} /Producer (External)")),
+            "exactly the epoch",
+        ),
+        (
+            pdf.replace(
+                &hash[..32].to_ascii_uppercase(),
+                &other_hash[..32].to_ascii_uppercase(),
+            ),
+            "/ID must match",
+        ),
+        (
+            pdf.replace(
+                &format!(" /Widths [{widths}]"),
+                &" ".repeat(widths.len() + " /Widths []".len()),
+            ),
+            "pinned Helvetica widths",
+        ),
+        (
+            pdf.replace(" /FontDescriptor 5 0 R", ""),
+            "must reference the pinned Helvetica /FontDescriptor",
+        ),
+        (
+            pdf.replace(descriptor, "<< >>"),
+            "/FontDescriptor must contain exactly the pinned Helvetica metrics",
+        ),
+        (
+            pdf.replace("/StemV 88", "/StemV 89"),
+            "/FontDescriptor must contain exactly the pinned Helvetica metrics",
+        ),
+        (
+            format!("{before_descriptor}{after_descriptor}"),
+            "bundled PDF first differs",
+        ),
+    ] {
+        assert_ne!(pdf, modified);
+        fs::write(&pdf_path, modified).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "FAIL", "{expected}");
+        assert!(result.message.contains(expected), "{}", result.message);
+    }
+
+    fs::write(&pdf_path, pdf).unwrap();
+    let manifest = root.join("run_manifest.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("run_id").unwrap();
+    fs::write(manifest, serde_json::to_vec(&json).unwrap()).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("missing or invalid run_id"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_rejects_moving_delimiter_text_between_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "A | B", 1).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    let modified = csv
+        .replace("A | B,", "A,")
+        .replace("Network posture report", "B | Network posture report");
+    assert_ne!(csv, modified);
+    fs::write(&csv_path, modified).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn evidence_index_normalizes_display_line_endings_before_csv_and_pdf() {
+    use aigc_core::evidenceos::render::{render_evidence_index_csv, render_evidence_index_pdf};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let row = EvidenceItem {
+        artifact_id: "a_ev_0001".into(),
+        artifact_sha256: "sha256".into(),
+        title: "Network\r\nposture\rreport".into(),
+        tags: vec!["tag\r\nvalue".into()],
+        control_family_labels: vec!["label\rlong".into()],
+    };
+    let csv = render_evidence_index_csv(std::slice::from_ref(&row)).unwrap();
+    assert!(!csv.contains('\r'));
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let record = reader.records().next().unwrap().unwrap();
+    assert!(record.iter().eq([
+        "a_ev_0001",
+        "sha256",
+        "Network\nposture\nreport",
+        "tag\nvalue",
+        "label\nlong"
+    ]));
+    fs::write(root.join(INDEX_CSV), csv).unwrap();
+    fs::write(
+        root.join(INDEX_PDF),
+        render_evidence_index_pdf(&[row], &inputs.run_manifest.run_id),
+    )
+    .unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
+}
+
+#[test]
+fn claim_ids_with_line_breaks_are_rejected_and_multivalued_fields_normalize_before_sorting() {
+    let mut req = EvidenceOsRequest {
+        determinism_enabled: true,
+        pack_id: "evidenceos".to_string(),
+        pack_version: "1.0.0".to_string(),
+        run_id: "r_claim_id".to_string(),
+        policy_mode: PolicyMode::STRICT,
+        enabled_capabilities: vec![],
+        evidence_items: vec![EvidenceItem {
+            artifact_id: "a_ev_0001".to_string(),
+            artifact_sha256: "0".repeat(64),
+            title: "Report".to_string(),
+            tags: vec!["a\nc".to_string(), "a\rb".to_string(), "a\r\nb".to_string()],
+            control_family_labels: vec!["Auditability".to_string()],
+        }],
+        narrative_claims: vec![NarrativeClaimInput {
+            claim_id: "C0001\r".to_string(),
+            text: "A claim.".to_string(),
+            citations: vec![CitationInput {
+                artifact_id: "a_ev_0001".to_string(),
+                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
+                locator: json!({"page_index": 0, "start_char": 0, "end_char": 5, "text_sha256": "0".repeat(64)}),
+            }],
+        }],
+    };
+    let error = generate_evidenceos_artifacts(&req).unwrap_err();
+    assert!(error.to_string().contains("claim_id"), "{error}");
+    req.narrative_claims[0].claim_id = "C0001".to_string();
+    let with_cr = generate_evidenceos_artifacts(&req).unwrap();
+    req.evidence_items[0].tags = vec!["a\nc".to_string(), "a\nb".to_string()];
+    let with_lf = generate_evidenceos_artifacts(&req).unwrap();
+    assert_eq!(with_cr.deliverables, with_lf.deliverables);
+}
+
+#[test]
+fn every_text_deliverable_is_lf_only_when_inputs_carry_cr() {
+    let mut req = EvidenceOsRequest {
+        determinism_enabled: true,
+        pack_id: "evidenceos".to_string(),
+        pack_version: "1.0.0".to_string(),
+        run_id: "r_lf_check".to_string(),
+        policy_mode: PolicyMode::STRICT,
+        enabled_capabilities: vec![],
+        evidence_items: vec![EvidenceItem {
+            artifact_id: "a_ev_0001".to_string(),
+            artifact_sha256: "0".repeat(64),
+            title: "Report\r\nQ3\rsummary".to_string(),
+            tags: vec!["OPS".to_string()],
+            control_family_labels: vec!["Auditability".to_string()],
+        }],
+        narrative_claims: vec![NarrativeClaimInput {
+            claim_id: "C0001".to_string(),
+            text: "First line\r\nsecond line\rthird line".to_string(),
+            citations: vec![CitationInput {
+                artifact_id: "a_ev_0001".to_string(),
+                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
+                locator: json!({"page_index": 0, "start_char": 0, "end_char": 5, "text_sha256": "0".repeat(64)}),
+            }],
+        }],
+    };
+    let artifacts = generate_evidenceos_artifacts(&req).unwrap();
+    for (path, bytes, mime) in &artifacts.deliverables {
+        if mime.starts_with("text/") {
+            assert!(!bytes.contains(&b'\r'), "{path} contains CR");
+        }
+    }
+    // Identical output whether the caller sent CRLF or LF.
+    req.evidence_items[0].title = "Report\nQ3\nsummary".to_string();
+    req.narrative_claims[0].text = "First line\nsecond line\nthird line".to_string();
+    let lf = generate_evidenceos_artifacts(&req).unwrap();
+    assert_eq!(artifacts.deliverables, lf.deliverables);
+}
+
+#[test]
+fn pdf_gate_fails_closed_for_disabled_determinism_and_other_pdfs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let mut inputs = make_inputs(&root).unwrap();
+    inputs.policy_snapshot.determinism.pdf_determinism_enabled = false;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains(INDEX_PDF));
+    assert!(result.message.contains("disabled"));
+
+    inputs.policy_snapshot.determinism.pdf_determinism_enabled = true;
+    inputs.run_manifest.determinism.enabled = false;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains(INDEX_PDF));
+    assert!(result.message.contains("disabled"));
+    assert!(result.message.contains("run_manifest.json"));
+
+    inputs.run_manifest.determinism.enabled = true;
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    fs::copy(root.join(INDEX_PDF), root.join("other.PDF")).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(result.message.contains("other.PDF"));
+    assert!(result.message.contains("no deterministic renderer"));
 }
 
 #[test]
@@ -346,16 +844,24 @@ fn remove_evidence_authority(bundle_root: &Path) {
 }
 
 fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
+    make_inputs_with_rows(bundle_root, "a_ev_0001", 1)
+}
+
+fn make_inputs_with_rows(
+    bundle_root: &Path,
+    first_artifact_id: &str,
+    row_count: usize,
+) -> Result<EvidenceBundleInputs, Box<dyn std::error::Error>> {
     let input_bytes = b"evidence-input-bytes";
     let input_sha = sha256_hex(input_bytes);
-    let artifact_id = "a_ev_0001".to_string();
+    let artifact_id = first_artifact_id.to_string();
     let run_fingerprint = sha256_hex(format!("{}:{}", artifact_id, input_sha).as_bytes());
     let run_id = format!("r_{}", &run_fingerprint[..32]);
     let vault_id = "v_0001".to_string();
     let pack_id = "evidenceos".to_string();
     let pack_version = "1.0.0".to_string();
 
-    let evidence_req = EvidenceOsRequest {
+    let mut evidence_req = EvidenceOsRequest {
         determinism_enabled: true,
         pack_id: pack_id.clone(),
         pack_version: pack_version.clone(),
@@ -389,6 +895,18 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
             }],
         }],
     };
+    for index in 2..=row_count {
+        let mut item = evidence_req.evidence_items[0].clone();
+        item.artifact_id = format!("a_ev_{index:04}");
+        item.title = format!("Evidence item {index:04}");
+        evidence_req.evidence_items.push(item);
+    }
+    if row_count > 1 {
+        let last = evidence_req.evidence_items.last_mut().unwrap();
+        last.artifact_id.push_str(&"-long".repeat(14));
+        last.title.push_str(" Café (evidence) \\ \"中国\"\r\nnext");
+        last.tags.push("Literal;semicolon".into());
+    }
     let pack_artifacts = generate_evidenceos_artifacts(&evidence_req)?;
 
     let audit_path = bundle_root.join("audit.ndjson");
@@ -436,14 +954,18 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
     let citations_bytes = json_canonical::to_canonical_bytes(&pack_artifacts.citations_map_json)?;
     let redactions_bytes = json_canonical::to_canonical_bytes(&pack_artifacts.redactions_map_json)?;
 
-    let mut hash_rows = vec![ArtifactHashRow {
-        artifact_id: artifact_id.clone(),
-        bundle_rel_path: String::new(),
-        sha256: input_sha.clone(),
-        bytes: input_bytes.len() as u64,
-        content_type: "text/plain".to_string(),
-        logical_role: "INPUT".to_string(),
-    }];
+    let mut hash_rows: Vec<_> = evidence_req
+        .evidence_items
+        .iter()
+        .map(|item| ArtifactHashRow {
+            artifact_id: item.artifact_id.clone(),
+            bundle_rel_path: String::new(),
+            sha256: item.artifact_sha256.clone(),
+            bytes: input_bytes.len() as u64,
+            content_type: "text/plain".to_string(),
+            logical_role: "INPUT".to_string(),
+        })
+        .collect();
     for (path, bytes, content_type) in &pack_artifacts.deliverables {
         hash_rows.push(ArtifactHashRow {
             artifact_id: format!("o:{}", path),
@@ -501,13 +1023,17 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
                 enabled: true,
                 manifest_inputs_fingerprint: run_fingerprint,
             },
-            inputs: vec![ManifestArtifactRef {
-                artifact_id: artifact_id.clone(),
-                sha256: input_sha.clone(),
-                bytes: input_bytes.len() as u64,
-                mime_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-            }],
+            inputs: evidence_req
+                .evidence_items
+                .iter()
+                .map(|item| ManifestArtifactRef {
+                    artifact_id: item.artifact_id.clone(),
+                    sha256: item.artifact_sha256.clone(),
+                    bytes: input_bytes.len() as u64,
+                    mime_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                })
+                .collect(),
             outputs,
             model_calls: vec![],
             eval: EvalSummary {
@@ -536,22 +1062,26 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
         },
         artifact_hashes_csv,
         artifact_list: ArtifactList {
-            artifacts: vec![ArtifactListEntry {
-                artifact_id,
-                sha256: input_sha,
-                bytes: input_bytes.len() as u64,
-                content_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-                classification: "Internal".to_string(),
-                tags: vec!["OPS".to_string()],
-                retention_policy_id: "ret_default".to_string(),
-            }],
+            artifacts: evidence_req
+                .evidence_items
+                .iter()
+                .map(|item| ArtifactListEntry {
+                    artifact_id: item.artifact_id.clone(),
+                    sha256: item.artifact_sha256.clone(),
+                    bytes: input_bytes.len() as u64,
+                    content_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                    classification: "Internal".to_string(),
+                    tags: item.tags.clone(),
+                    retention_policy_id: "ret_default".to_string(),
+                })
+                .collect(),
         },
         policy_snapshot: PolicySnapshot {
             policy_mode: PolicyMode::STRICT,
             determinism: DeterminismPolicy {
                 enabled: true,
-                pdf_determinism_enabled: false,
+                pdf_determinism_enabled: true,
             },
             export_profile: ExportProfile {
                 inputs: InputExportProfile::HASH_ONLY,

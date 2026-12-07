@@ -10,6 +10,17 @@ pub struct EvidenceItem {
 }
 
 impl EvidenceItem {
+    pub(super) fn normalize_line_endings(&mut self) {
+        for field in std::iter::once(&mut self.title)
+            .chain(&mut self.tags)
+            .chain(&mut self.control_family_labels)
+        {
+            if field.contains('\r') {
+                *field = field.replace("\r\n", "\n").replace('\r', "\n");
+            }
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
         self.tags.sort();
         self.tags.dedup();

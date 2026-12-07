@@ -1,7 +1,9 @@
+use aigc_core::error::CoreError;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::types::PolicyMode;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[test]
 fn evidence_item_normalization_sorts_and_dedups_labels() {
@@ -52,9 +54,8 @@ fn strict_mode_blocks_claim_without_citation() {
     assert!(err.to_string().contains("strict mode requires citations"));
 }
 
-#[test]
-fn mapping_workflow_marks_missing_controls() {
-    let mut req = EvidenceOsRequest {
+fn valid_request() -> EvidenceOsRequest {
+    EvidenceOsRequest {
         determinism_enabled: true,
         pack_id: "evidenceos".to_string(),
         pack_version: "1.0.0".to_string(),
@@ -77,8 +78,12 @@ fn mapping_workflow_marks_missing_controls() {
                 locator: json!({"page_index": 0, "start_char": 0, "end_char": 5, "text_sha256": "abc"}),
             }],
         }],
-    };
+    }
+}
 
+#[test]
+fn mapping_workflow_marks_missing_controls() {
+    let mut req = valid_request();
     let out = generate_evidenceos_artifacts(&req).unwrap();
     assert_eq!(out.citations_map_json["generated_at_ms"], 0);
     assert_eq!(out.redactions_map_json["generated_at_ms"], 0);
@@ -118,4 +123,80 @@ fn mapping_workflow_marks_missing_controls() {
         .unwrap_err()
         .to_string()
         .contains("run_id cannot be empty"));
+}
+
+#[test]
+fn workflow_rejects_cr_and_lf_in_artifact_identities_before_rendering() {
+    for suffix in ["\r", "\n", "\r\n"] {
+        let mut req = valid_request();
+        req.evidence_items[0].artifact_id.push_str(suffix);
+        let err = generate_evidenceos_artifacts(&req).unwrap_err();
+        assert!(matches!(err, CoreError::EvidenceOsValidation(message)
+            if message == "artifact_id cannot contain CR or LF"));
+
+        let mut req = valid_request();
+        req.evidence_items[0].artifact_sha256.push_str(suffix);
+        let err = generate_evidenceos_artifacts(&req).unwrap_err();
+        assert!(matches!(err, CoreError::EvidenceOsValidation(message)
+            if message == "artifact_sha256 cannot contain CR or LF"));
+
+        let mut req = valid_request();
+        req.narrative_claims[0].citations[0]
+            .artifact_id
+            .push_str(suffix);
+        let err = generate_evidenceos_artifacts(&req).unwrap_err();
+        assert!(matches!(err, CoreError::EvidenceOsValidation(message)
+            if message == "citation artifact_id cannot contain CR or LF"));
+    }
+}
+
+#[test]
+fn workflow_preserves_artifact_ids_across_csv_mapping_and_citations() {
+    let mut req = valid_request();
+    let mut item = req.evidence_items[0].clone();
+    item.artifact_id = " A,证据\t2 ".into();
+    item.title = "Report\r\nQ3".into();
+    let mut citation = req.narrative_claims[0].citations[0].clone();
+    citation.artifact_id.clone_from(&item.artifact_id);
+    req.evidence_items.push(item);
+    req.narrative_claims[0].citations.push(citation);
+    let expected: BTreeSet<_> = req
+        .evidence_items
+        .iter()
+        .map(|item| item.artifact_id.clone())
+        .collect();
+
+    let out = generate_evidenceos_artifacts(&req).unwrap();
+    let deliverable = |suffix: &str| {
+        out.deliverables
+            .iter()
+            .find(|(path, _, _)| path.ends_with(suffix))
+            .unwrap()
+            .1
+            .as_slice()
+    };
+    let csv_ids: BTreeSet<_> = csv::Reader::from_reader(deliverable("evidence_index.csv"))
+        .records()
+        .map(|record| record.unwrap()[0].to_owned())
+        .collect();
+    let review: serde_json::Value =
+        serde_json::from_slice(deliverable("evidence_mapping_review.json")).unwrap();
+    let mapping_ids: BTreeSet<_> = review["mappings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row["mapped_artifact_ids"].as_array().unwrap())
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    let citation_ids: BTreeSet<_> = out.citations_map_json["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|claim| claim["citations"].as_array().unwrap())
+        .map(|citation| citation["artifact_id"].as_str().unwrap().to_owned())
+        .collect();
+
+    assert_eq!(csv_ids, expected);
+    assert_eq!(mapping_ids, expected);
+    assert_eq!(citation_ids, expected);
 }
