@@ -378,6 +378,45 @@ fn evidence_index_normalizes_item_line_endings_before_csv_and_pdf() {
 }
 
 #[test]
+fn every_text_deliverable_is_lf_only_when_inputs_carry_cr() {
+    let mut req = EvidenceOsRequest {
+        determinism_enabled: true,
+        pack_id: "evidenceos".to_string(),
+        pack_version: "1.0.0".to_string(),
+        run_id: "r_lf_check".to_string(),
+        policy_mode: PolicyMode::STRICT,
+        enabled_capabilities: vec![],
+        evidence_items: vec![EvidenceItem {
+            artifact_id: "a_ev_0001".to_string(),
+            artifact_sha256: "0".repeat(64),
+            title: "Report\r\nQ3\rsummary".to_string(),
+            tags: vec!["OPS".to_string()],
+            control_family_labels: vec!["Auditability".to_string()],
+        }],
+        narrative_claims: vec![NarrativeClaimInput {
+            claim_id: "C0001".to_string(),
+            text: "First line\r\nsecond line\rthird line".to_string(),
+            citations: vec![CitationInput {
+                artifact_id: "a_ev_0001".to_string(),
+                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
+                locator: json!({"page_index": 0, "start_char": 0, "end_char": 5, "text_sha256": "0".repeat(64)}),
+            }],
+        }],
+    };
+    let artifacts = generate_evidenceos_artifacts(&req).unwrap();
+    for (path, bytes, mime) in &artifacts.deliverables {
+        if mime.starts_with("text/") {
+            assert!(!bytes.contains(&b'\r'), "{path} contains CR");
+        }
+    }
+    // Identical output whether the caller sent CRLF or LF.
+    req.evidence_items[0].title = "Report\nQ3\nsummary".to_string();
+    req.narrative_claims[0].text = "First line\nsecond line\nthird line".to_string();
+    let lf = generate_evidenceos_artifacts(&req).unwrap();
+    assert_eq!(artifacts.deliverables, lf.deliverables);
+}
+
+#[test]
 fn pdf_gate_fails_closed_for_disabled_determinism_and_other_pdfs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");

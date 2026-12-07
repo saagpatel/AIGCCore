@@ -51,8 +51,24 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
         .iter()
         .cloned()
         .map(EvidenceItem::normalized)
+        .map(|mut item| {
+            item.normalize_line_endings();
+            item
+        })
         .collect();
     evidence_items.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
+    // Lock addendum 3.1: every text artifact Core writes uses LF line endings.
+    let narrative_claims: Vec<NarrativeClaimInput> = req
+        .narrative_claims
+        .iter()
+        .cloned()
+        .map(|mut claim| {
+            if claim.text.contains('\r') {
+                claim.text = claim.text.replace("\r\n", "\n").replace('\r', "\n");
+            }
+            claim
+        })
+        .collect();
 
     let controls = controls_for_capabilities(&req.enabled_capabilities);
     if controls.is_empty() {
@@ -92,7 +108,7 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
     let evidence_index_md = render_evidence_index_markdown(&evidence_items);
     let evidence_index_pdf = render_evidence_index_pdf(&evidence_items, &req.run_id);
     let missing_md = render_missing_checklist_markdown(&missing_control_ids, &mapping_rows);
-    let (narrative_md, claim_ranges) = render_narrative_markdown(&req.narrative_claims);
+    let (narrative_md, claim_ranges) = render_narrative_markdown(&narrative_claims);
 
     let evidence_index_csv_path =
         format!("exports/{}/deliverables/evidence_index.csv", req.pack_id);
@@ -130,7 +146,7 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
         "pack_version": req.pack_version,
         "run_id": req.run_id,
         "generated_at_ms": generated_at_ms,
-        "claims": req.narrative_claims.iter().zip(claim_ranges.iter()).map(|(claim, range)| {
+        "claims": narrative_claims.iter().zip(claim_ranges.iter()).map(|(claim, range)| {
             json!({
                 "claim_id": claim.claim_id,
                 "output_path": narrative_path,

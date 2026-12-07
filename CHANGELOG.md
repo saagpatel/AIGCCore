@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- `render_evidence_index_pdf` takes the run ID used for the PDF document IDs.
 - Eval reports from earlier builds fail `CHK.EVAL.REPORT_AND_GATES`: `DETERMINISM.PDF_CAPABLE_V1` now lists the evidence index CSV, policy snapshot and `BUNDLE_INFO.json` as evidence.
 - EvidenceOS PDF indexes from earlier renderers fail the current byte-for-byte rebuild check.
 - Vault layout: data lives in `generations/<name>/` with `meta/active_generation` as the commit point. Flat-layout vaults still open and migrate on their first key rotation.
