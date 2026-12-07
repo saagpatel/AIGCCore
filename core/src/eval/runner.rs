@@ -1,19 +1,17 @@
 use crate::error::{CoreError, CoreResult};
 use crate::eval::registry::{not_applicable_allowed, registry_v3, GateRegistry};
 use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
-use crate::evidenceos::render::{
-    extract_pdf_text, pdf_display_char, read_evidence_index_pdf_rows,
-    render_evidence_index_pdf_rows, EvidenceIndexPdfRow,
+use crate::evidenceos::pdf::{
+    check_pdf_contract, pdf_display_char, read_evidence_index_pdf_rows,
+    render_evidence_index_pdf_rows, EvidenceIndexPdfRow, PdfPart, PdfTextRows, MAX_PDF_CSV_BYTES,
 };
 use crate::policy::types::PolicyMode;
-use crate::validator::{
-    read_zip_entry_bytes, read_zip_entry_json, BundleValidator, ValidationSummary,
-};
+use crate::validator::{read_zip_entry_json, BundleValidator, ValidationSummary, MAX_ENTRY_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
@@ -390,6 +388,11 @@ fn check_bundled_evidence_index_pdf(
     {
         return Err("determinism is disabled or missing in run_manifest.json".into());
     }
+    let run_id = manifest
+        .get("run_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .ok_or("missing or invalid run_id in run_manifest.json")?;
 
     let info = read_zip_entry_json(zip, "BUNDLE_INFO.json")
         .map_err(|error| format!("could not read BUNDLE_INFO.json: {error}"))?;
@@ -401,55 +404,93 @@ fn check_bundled_evidence_index_pdf(
     if pdf_path != format!("{index}.pdf") {
         return Err("no deterministic renderer for this PDF".into());
     }
-    let bundled = read_zip_entry_bytes(zip, pdf_path)
-        .map_err(|error| format!("could not read PDF: {error}"))?;
-    // The separators and PDF layout operators alone account for at least 20 bytes per row
-    // on average, including the overhead of starting each page.
-    let max_rows = bundled.len() / 20;
     let csv_path = format!("{index}.csv");
-    let csv = read_zip_entry_bytes(zip, &csv_path)
+    let csv_entry = zip
+        .by_name(&csv_path)
         .map_err(|error| format!("could not read {csv_path}: {error}"))?;
-    // Each displayed PDF character comes from at most four CSV bytes (a 4-byte UTF-8 character
-    // shows as one `?`), and each row's PDF layout bytes outweigh the CSV's SHA-256 column, so a
-    // CSV far larger than its PDF cannot be the one it was rendered from. Bound it before rendering.
-    let max_csv_bytes = bundled.len().saturating_mul(4).saturating_add(1024);
-    if csv.len() > max_csv_bytes {
-        return Err(format!(
-            "{csv_path} is {} bytes, more than the {max_csv_bytes} its PDF allows",
-            csv.len()
-        ));
+    let csv_budget_error =
+        || format!("{csv_path} exceeds the PDF rebuild budget of {MAX_PDF_CSV_BYTES} bytes");
+    if csv_entry.size() > MAX_PDF_CSV_BYTES {
+        return Err(csv_budget_error());
     }
-    let rows = read_evidence_index_pdf_rows(&csv, max_rows)
+    let mut csv = Vec::new();
+    csv_entry
+        .take(MAX_PDF_CSV_BYTES + 1)
+        .read_to_end(&mut csv)
+        .map_err(|error| format!("could not read {csv_path}: {error}"))?;
+    if csv.len() as u64 > MAX_PDF_CSV_BYTES {
+        return Err(csv_budget_error());
+    }
+    let rows = read_evidence_index_pdf_rows(&csv)
         .map_err(|error| format!("could not parse {csv_path}: {error}"))?;
+    drop(csv);
 
-    let rendered = render_evidence_index_pdf_rows(&rows);
-    if let Some(offset) = first_differing_byte(&rendered, &render_evidence_index_pdf_rows(&rows)) {
-        return Err(format!("two renders first differ at byte offset {offset}"));
+    for parse in [true, false] {
+        let entry = zip
+            .by_name(pdf_path)
+            .map_err(|error| format!("could not read PDF: {error}"))?;
+        if entry.size() > MAX_ENTRY_BYTES {
+            return Err(format!(
+                "PDF exceeds the ZIP limit of {MAX_ENTRY_BYTES} bytes"
+            ));
+        }
+        compare_pdf_render(entry.take(MAX_ENTRY_BYTES + 1), &rows, run_id, parse)?;
     }
-    if let Some(offset) = first_differing_byte(&rendered, &bundled) {
-        return Err(format!(
-            "bundled PDF first differs from the render at byte offset {offset}"
-        ));
-    }
-    let shown = extract_pdf_text(&bundled).ok_or("could not extract shown PDF text")?;
-    check_pdf_artifact_ids(&rows, &shown)?;
     Ok(format!(
         "{pdf_path}: both renders from {csv_path} match the bundled PDF and show all {} artifact IDs",
         rows.len()
     ))
 }
 
-fn check_pdf_artifact_ids(rows: &[EvidenceIndexPdfRow], shown: &[String]) -> Result<(), String> {
-    let mut shown = shown.iter();
-    for row in rows {
-        let displayed_id: String = row.artifact_id.chars().map(pdf_display_char).collect();
-        let prefix = format!("{displayed_id} | ");
-        if row.artifact_id.is_empty() || !shown.any(|line| line.starts_with(&prefix)) {
-            return Err(format!(
-                "missing artifact_id {:?} in shown PDF text",
-                row.artifact_id
-            ));
+fn compare_pdf_render(
+    bundled: impl Read,
+    rows: &[EvidenceIndexPdfRow],
+    run_id: &str,
+    parse: bool,
+) -> Result<(), String> {
+    let mut reader = BufReader::new(bundled);
+    let mut actual = Vec::new();
+    let mut offset = 0;
+    let mut text = PdfTextRows::default();
+    let mut expected_rows = rows.iter();
+    let mismatch =
+        |offset| format!("bundled PDF first differs from the render at byte offset {offset}");
+    let read_error = |error| format!("could not read PDF: {error}");
+    render_evidence_index_pdf_rows(rows, run_id, |part, chunk| {
+        actual.clear();
+        (&mut reader)
+            .take(chunk.len() as u64)
+            .read_to_end(&mut actual)
+            .map_err(read_error)?;
+        if parse {
+            check_pdf_contract(part, &actual, run_id)?;
         }
+        if let Some(index) = first_differing_byte(chunk.as_bytes(), &actual) {
+            return Err(mismatch(offset + index));
+        }
+        if parse && matches!(part, PdfPart::PageStream) {
+            text.read_page(&actual, |fields| {
+                let row = expected_rows
+                    .next()
+                    .ok_or("unexpected artifact_id in shown PDF text")?;
+                check_pdf_artifact_id(&row.artifact_id, &fields[0])
+            })?;
+        }
+        offset += chunk.len();
+        Ok(())
+    })?;
+    if reader.read(&mut [0]).map_err(read_error)? != 0 {
+        return Err(mismatch(offset));
+    }
+    if parse && (!text.is_complete() || expected_rows.next().is_some()) {
+        return Err("missing rows in shown PDF text".into());
+    }
+    Ok(())
+}
+
+fn check_pdf_artifact_id(csv_id: &str, shown_id: &str) -> Result<(), String> {
+    if csv_id.is_empty() || csv_id.chars().map(pdf_display_char).ne(shown_id.chars()) {
+        return Err(format!("missing artifact_id {csv_id:?} in shown PDF text"));
     }
     Ok(())
 }
@@ -1084,16 +1125,12 @@ mod tests {
 
     #[test]
     fn pdf_text_check_reports_missing_artifact_id() {
-        let rows = super::read_evidence_index_pdf_rows(
-            b"artifact_id,artifact_sha256,title,tags,control_families\nmissing,,,,\n",
-            1,
-        )
-        .unwrap();
-        let shown = ["another | Title |  | ".to_string()];
         assert_eq!(
-            super::check_pdf_artifact_ids(&rows, &shown).unwrap_err(),
+            super::check_pdf_artifact_id("missing", "another").unwrap_err(),
             "missing artifact_id \"missing\" in shown PDF text"
         );
+        assert!(super::check_pdf_artifact_id("A", "A | B").is_err());
+        assert!(super::check_pdf_artifact_id("", "").is_err());
     }
 
     #[test]

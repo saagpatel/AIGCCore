@@ -90,7 +90,7 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
 
     let evidence_index_csv = render_evidence_index_csv(&evidence_items)?;
     let evidence_index_md = render_evidence_index_markdown(&evidence_items);
-    let evidence_index_pdf = render_evidence_index_pdf(&evidence_items);
+    let evidence_index_pdf = render_evidence_index_pdf(&evidence_items, &req.run_id);
     let missing_md = render_missing_checklist_markdown(&missing_control_ids, &mapping_rows);
     let (narrative_md, claim_ranges) = render_narrative_markdown(&req.narrative_claims);
 

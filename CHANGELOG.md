@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (breaking)
 
 - Eval reports from earlier builds fail `CHK.EVAL.REPORT_AND_GATES`: `DETERMINISM.PDF_CAPABLE_V1` now lists the evidence index CSV, policy snapshot and `BUNDLE_INFO.json` as evidence.
+- EvidenceOS PDF indexes from earlier renderers fail the current byte-for-byte rebuild check.
 - Vault layout: data lives in `generations/<name>/` with `meta/active_generation` as the commit point. Flat-layout vaults still open and migrate on their first key rotation.
 - `VaultStorage::write_blob` refuses to overwrite an existing blob.
 - `VaultStorage::create` refuses to create over an existing vault, and on macOS no longer falls back to a file key when the Keychain fails.
@@ -24,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - EvidenceOS indexes paginate and wrap, and the PDF determinism gate checks bundled bytes and artifact IDs against the evidence index CSV.
+- Deterministic evidence index PDFs use epoch dates, run-derived IDs, and pinned Helvetica metrics. The gate compares both rebuilds incrementally, checks artifact IDs as separate fields, and rejects CSVs over 50,000 rows or 8 MiB. CSV and PDF exports normalize item line endings to LF.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.

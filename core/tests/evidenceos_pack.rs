@@ -13,6 +13,7 @@ use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
 use aigc_core::policy::types::{InputExportProfile, NetworkMode, PolicyMode, ProofLevel};
 use aigc_core::validator::BundleValidator;
 use serde_json::json;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -123,7 +124,7 @@ fn pdf_gate_rebuilds_large_bundle_and_rejects_pdf_edits_and_csv_drift() {
         .unwrap()
         .parse()
         .unwrap();
-    // Append a valid incremental update with an Info object and a varying CreationDate.
+    // Append a valid incremental update with a replacement Info object and varying CreationDate.
     for timestamp in ["D:20260101000000Z", "D:20260201000000Z"] {
         let object_offset = original.len();
         let info = format!("{next_object} 0 obj\n<< /CreationDate ({timestamp}) >>\nendobj\n");
@@ -170,7 +171,7 @@ fn pdf_gate_accepts_artifact_ids_with_replaced_characters() {
 }
 
 #[test]
-fn pdf_gate_rejects_implausible_csv_row_count() {
+fn pdf_gate_rejects_csv_above_the_absolute_row_budget() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");
     let zip = temp.path().join("bundle.zip");
@@ -179,9 +180,10 @@ fn pdf_gate_rejects_implausible_csv_row_count() {
     let csv_path = root.join(INDEX_CSV);
     let csv = fs::read_to_string(&csv_path).unwrap();
     let header = csv.lines().next().unwrap();
-    // One row past the row budget, while staying inside the CSV byte bound.
-    let pdf_len = fs::metadata(root.join(INDEX_PDF)).unwrap().len() as usize;
-    let oversized = format!("{header}\n{}", "e,,,,\n".repeat(pdf_len / 20 + 1));
+    let mut oversized = format!("{header}\n");
+    for id in 0..50_001 {
+        writeln!(oversized, "{id},,,,").unwrap();
+    }
     fs::write(csv_path, oversized).unwrap();
     EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
     let result = pdf_gate(&zip);
@@ -189,34 +191,190 @@ fn pdf_gate_rejects_implausible_csv_row_count() {
     assert!(
         result
             .message
-            .contains("CSV row count exceeds the bundled PDF limit"),
+            .contains("CSV row count exceeds the PDF rebuild budget of 50000 rows"),
         "{}",
         result.message
     );
 }
 
 #[test]
-fn pdf_gate_rejects_csv_far_larger_than_its_pdf() {
+fn pdf_gate_rejects_csv_above_the_absolute_byte_budget() {
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");
     let zip = temp.path().join("bundle.zip");
     let inputs = make_inputs(&root).unwrap();
     EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
-    let csv_path = root.join(INDEX_CSV);
-    let csv = fs::read_to_string(&csv_path).unwrap();
-    let header = csv.lines().next().unwrap();
-    let pdf_len = fs::metadata(root.join(INDEX_PDF)).unwrap().len() as usize;
-    // A single row whose title alone is larger than the bound: few rows, many bytes.
-    let huge = format!("{header}\nx,,{},,\n", "\u{e9}".repeat(4 * pdf_len + 1024));
-    fs::write(csv_path, huge).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+
+    let oversized_zip = temp.path().join("oversized.zip");
+    let mut original = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+    let mut oversized = zip::ZipWriter::new(fs::File::create(&oversized_zip).unwrap());
+    for index in 0..original.len() {
+        let entry = original.by_index(index).unwrap();
+        if entry.name().unwrap() != INDEX_CSV {
+            oversized.raw_copy_file(entry).unwrap();
+            continue;
+        }
+        // Store the oversized CSV so its compression ratio stays within ZIP limits.
+        oversized
+            .start_file(
+                INDEX_CSV,
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        oversized
+            .write_all(b"artifact_id,artifact_sha256,title,tags,control_families\nx,,")
+            .unwrap();
+        let title = [b'x'; 8192];
+        for _ in 0..1024 {
+            oversized.write_all(&title).unwrap();
+        }
+        oversized.write_all(b",,\n").unwrap();
+    }
+    oversized.finish().unwrap();
+    let result = pdf_gate(&oversized_zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result
+            .message
+            .contains("exceeds the PDF rebuild budget of 8388608 bytes"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn pdf_gate_enforces_metadata_run_id_and_pinned_font() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    assert_eq!(pdf_gate(&zip).result, "PASS");
+
+    let pdf_path = root.join(INDEX_PDF);
+    let pdf = fs::read_to_string(&pdf_path).unwrap();
+    let dates = "/CreationDate (D:19700101000000Z) /ModDate (D:19700101000000Z)";
+    let hash = sha256_hex(format!("aigc-pdf-id-v1:{}", inputs.run_manifest.run_id).as_bytes());
+    let other_hash = sha256_hex(b"aigc-pdf-id-v1:r_different");
+    let widths = pdf
+        .split_once(" /Widths [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0;
+    for (modified, expected) in [
+        (
+            pdf.replace(dates, &" ".repeat(dates.len())),
+            "exactly the epoch",
+        ),
+        (
+            pdf.replace(dates, &format!("{dates} /Producer (External)")),
+            "exactly the epoch",
+        ),
+        (
+            pdf.replace(
+                &hash[..32].to_ascii_uppercase(),
+                &other_hash[..32].to_ascii_uppercase(),
+            ),
+            "/ID must match",
+        ),
+        (
+            pdf.replace(
+                &format!(" /Widths [{widths}]"),
+                &" ".repeat(widths.len() + " /Widths []".len()),
+            ),
+            "pinned Helvetica widths",
+        ),
+    ] {
+        assert_ne!(pdf, modified);
+        fs::write(&pdf_path, modified).unwrap();
+        EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+        let result = pdf_gate(&zip);
+        assert_eq!(result.result, "FAIL", "{expected}");
+        assert!(result.message.contains(expected), "{}", result.message);
+    }
+
+    fs::write(&pdf_path, pdf).unwrap();
+    let manifest = root.join("run_manifest.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("run_id").unwrap();
+    fs::write(manifest, serde_json::to_vec(&json).unwrap()).unwrap();
     EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
     let result = pdf_gate(&zip);
     assert_eq!(result.result, "FAIL");
     assert!(
-        result.message.contains("its PDF allows"),
+        result.message.contains("missing or invalid run_id"),
         "{}",
         result.message
     );
+}
+
+#[test]
+fn pdf_gate_rejects_moving_delimiter_text_between_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs_with_rows(&root, "A | B", 1).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let csv_path = root.join(INDEX_CSV);
+    let csv = fs::read_to_string(&csv_path).unwrap();
+    let modified = csv
+        .replace("A | B,", "A,")
+        .replace("Network posture report", "B | Network posture report");
+    assert_ne!(csv, modified);
+    fs::write(&csv_path, modified).unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "FAIL");
+    assert!(
+        result.message.contains("bundled PDF first differs"),
+        "{}",
+        result.message
+    );
+}
+
+#[test]
+fn evidence_index_normalizes_item_line_endings_before_csv_and_pdf() {
+    use aigc_core::evidenceos::render::{render_evidence_index_csv, render_evidence_index_pdf};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bundle");
+    let zip = temp.path().join("bundle.zip");
+    let inputs = make_inputs(&root).unwrap();
+    EvidenceBundleBuilder::build_dir(&root, &inputs).unwrap();
+    let row = EvidenceItem {
+        artifact_id: "a_ev_0001\r\nx".into(),
+        artifact_sha256: "sha\r256".into(),
+        title: "Network\r\nposture\rreport".into(),
+        tags: vec!["tag\r\nvalue".into()],
+        control_family_labels: vec!["label\rlong".into()],
+    };
+    let csv = render_evidence_index_csv(std::slice::from_ref(&row)).unwrap();
+    assert!(!csv.contains('\r'));
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    let record = reader.records().next().unwrap().unwrap();
+    assert!(record.iter().eq([
+        "a_ev_0001\nx",
+        "sha\n256",
+        "Network\nposture\nreport",
+        "tag\nvalue",
+        "label\nlong"
+    ]));
+    fs::write(root.join(INDEX_CSV), csv).unwrap();
+    fs::write(
+        root.join(INDEX_PDF),
+        render_evidence_index_pdf(&[row], &inputs.run_manifest.run_id),
+    )
+    .unwrap();
+    EvidenceBundleBuilder::build_zip(&root, &zip).unwrap();
+    let result = pdf_gate(&zip);
+    assert_eq!(result.result, "PASS", "{}", result.message);
 }
 
 #[test]

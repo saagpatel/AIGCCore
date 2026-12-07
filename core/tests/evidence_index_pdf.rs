@@ -14,8 +14,8 @@ fn long_evidence_indexes_show_every_row_in_deterministic_content_streams() {
                 control_family_labels: vec![],
             })
             .collect();
-        let pdf = render_evidence_index_pdf(&rows);
-        assert_eq!(pdf, render_evidence_index_pdf(&rows));
+        let pdf = render_evidence_index_pdf(&rows, "r_test");
+        assert_eq!(pdf, render_evidence_index_pdf(&rows, "r_test"));
 
         let pdf = std::str::from_utf8(&pdf).unwrap();
         let streams: Vec<_> = pdf
@@ -26,11 +26,12 @@ fn long_evidence_indexes_show_every_row_in_deterministic_content_streams() {
         let shown_rows: Vec<_> = streams
             .iter()
             .flat_map(|stream| stream.lines())
-            .filter(|line| line.starts_with("(artifact-") && line.ends_with(") Tj"))
+            .filter(|line| line.starts_with("(artifact-") && line.ends_with(") Tj % field"))
             .collect();
         assert_eq!(shown_rows.len(), row_count, "{row_count}-row index");
         for (shown, row) in shown_rows.iter().zip(rows.iter().rev()) {
-            assert!(shown.starts_with(&format!("({} | {} |", row.artifact_id, row.title)));
+            assert_eq!(*shown, format!("({}) Tj % field", row.artifact_id));
+            assert!(pdf.contains(&format!("( | ) Tj\n({}) Tj % field", row.title)));
         }
         assert!(
             streams.len() > 1,

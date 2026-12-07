@@ -14,10 +14,17 @@ Purpose: Defines named evaluation gates that are executed by Core and recorded i
 
 For bundles with PDFs, `DETERMINISM.PDF_CAPABLE_V1` requires `determinism.enabled` and
 `determinism.pdf_determinism_enabled` in `inputs_snapshot/policy_snapshot.json`, plus
-`determinism.enabled` in `run_manifest.json`, all set to `true`. It renders the EvidenceOS index
-twice from the bundled evidence index CSV, compares both renders byte for byte with the bundled PDF,
-and checks the decoded page text for the displayed form of every artifact ID. Disabled or missing
-determinism settings, PDFs the gate cannot rebuild, byte differences, and missing IDs fail the gate.
+`determinism.enabled` in `run_manifest.json`, all set to `true`. The run manifest must also supply
+a nonempty `run_id`. The gate rebuilds the EvidenceOS index twice from the bundled CSV, up to
+50,000 data rows and 8 MiB. Each pass compares objects and pages with the bundled PDF as they are
+rendered and stops at the first mismatch. Each decoded artifact ID field must exactly match the
+CSV's displayed ID in row order.
+
+The bundled PDF's `/Info` contains exactly `/CreationDate` and `/ModDate`, each set to
+`D:19700101000000Z`. Both trailer IDs are the first 16 bytes of
+`SHA-256("aigc-pdf-id-v1:" + run_id)` in uppercase hexadecimal. The pinned font is standard-14
+Helvetica with explicit Adobe AFM widths and WinAnsiEncoding, without an embedded font program.
+EvidenceOS normalizes CRLF and lone CR to LF in item fields before writing the CSV and PDF.
 Bundles without PDFs remain `NOT_APPLICABLE`.
 
 ```json
@@ -211,7 +218,10 @@ Bundles without PDFs remain `NOT_APPLICABLE`.
         "if_pdf_determinism_disabled_or_missing": "FAIL",
         "if_pdf_cannot_be_rebuilt": "FAIL",
         "both_renders_from_evidence_index_csv_match_bundled_bytes": true,
-        "all_csv_artifact_ids_in_shown_text": true
+        "all_csv_artifact_ids_in_shown_text": true,
+        "epoch_dates_only_in_pdf_info": true,
+        "pdf_trailer_ids_match_run_id": true,
+        "pdf_font_has_pinned_widths_and_encoding": true
       },
       "evidence_required": [
         "exports/**/deliverables/*.pdf",
