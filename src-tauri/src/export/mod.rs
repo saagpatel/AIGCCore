@@ -724,6 +724,33 @@ mod tests {
             authority.evaluate_claim(CLAIM_LIVE_EXECUTION, &context),
             EvidenceClaimDecision::Denied
         );
+        // The desktop command serializes this response for its caller. Preserve
+        // the authority bounds across that boundary as well as in memory.
+        let response = serde_json::to_value(&result).expect("serialize command result");
+        let returned: EvidenceAuthorityManifest =
+            serde_json::from_value(response["evidence_authority"].clone())
+                .expect("deserialize returned authority");
+        assert_eq!(&returned, authority);
+        assert_eq!(
+            returned.evaluate_claim(CLAIM_LOCAL_CONTROLLED_EXECUTION, &context),
+            EvidenceClaimDecision::Authorized
+        );
+        assert_eq!(
+            returned.evaluate_claim(CLAIM_LIVE_EXECUTION, &context),
+            EvidenceClaimDecision::Denied
+        );
+        let mut changed = context.clone();
+        changed.expected_case_id.push_str("-different");
+        assert_eq!(
+            returned.evaluate_claim(CLAIM_LOCAL_CONTROLLED_EXECUTION, &changed),
+            EvidenceClaimDecision::Unknown
+        );
+        changed = context.clone();
+        changed.as_of_utc = "9999-01-01T00:00:00Z".to_string();
+        assert_eq!(
+            returned.evaluate_claim(CLAIM_LOCAL_CONTROLLED_EXECUTION, &changed),
+            EvidenceClaimDecision::Unknown
+        );
         assert!(!authority.production_equivalent);
         assert!(!authority.source.audit_log_sha256.is_empty());
         assert!(!result.encryption_at_rest);
