@@ -20,7 +20,7 @@ Two parts of an EvidenceOS export said more, or less, than they showed.
   - Lines are 1-based and inclusive.
   - Text is normalized by turning `\r\n` and lone `\r` into `\n`. Nothing is trimmed and no Unicode form is changed. A final line break does not start another line, so an empty text has no lines.
   - `text_sha256` is the SHA-256 of the normalized text, not of the raw bytes. The input artifact keeps its raw-byte hash.
-  - The command accepts an optional `citation_start_line` and `citation_end_line` pair. With neither, the claim cites every line. A range outside the text, a half-given pair, or an empty text is refused before the export starts.
+  - The command accepts an optional `citation_start_line` and `citation_end_line` pair. With neither, the claim cites every line. A range outside the text, a range that holds only blank lines, a half-given pair, or an empty text is refused before the export starts.
 - The line helpers live in `aigc_core::evidenceos::text_lines` so the export and later validator checks count lines the same way.
 
 ## Consequences
@@ -28,6 +28,8 @@ Two parts of an EvidenceOS export said more, or less, than they showed.
 - The untouched default form now lists exactly the controls that have no evidence: Access Control, Data Protection and Model Governance.
 - A bundle with `pack_version: "1.0.0"` was written under the old meaning. Its empty-list export from the desktop command covered Traceability only and its citation locator was a placeholder. Readers must not treat it as an all-capabilities export or as a line citation. The validator still reads old bundles as it did before; this decision does not change how they are read.
 - Callers that sent an empty list to get the Traceability control now get six controls and a longer missing-evidence list. They should send `["Traceability"]`.
+- A control family label that is not one of the six library families (for example `Data Protection` for `DataProtection`) is refused, so a misspelling cannot report a control as having no evidence.
+- The export no longer writes the path of the running program into `run_manifest.json` (only its file name; the program hash identifies it), and the `EXPORT_COMPLETED` audit line names the archive by file name, as the taxonomy says, not by its folder.
 - A capability name that is not in the control library is refused, including when it sits beside valid names. Before, unknown names in a mixed list were dropped without notice.
 - The `output_claim_locator` that points into `evidence_narrative.md` still hashes the claim text rather than the whole normalized narrative. It is unchanged here and is a known gap against the addendum.
 - The run id and input fingerprint still come from the artifact alone. Two exports of the same text that cite different lines, or map different capabilities, share a run id although their citation and mapping files differ. This predates the decision and is unchanged here.

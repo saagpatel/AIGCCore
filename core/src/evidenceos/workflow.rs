@@ -69,6 +69,22 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
             "unknown capability {unknown:?}; expected one of {known_capabilities:?}"
         )));
     }
+    let known_families: Vec<String> = default_control_library()
+        .into_iter()
+        .map(|control| control.control_family)
+        .collect();
+    for item in &evidence_items {
+        if let Some(unknown) = item
+            .control_family_labels
+            .iter()
+            .find(|label| !known_families.contains(label))
+        {
+            return Err(CoreError::EvidenceOsValidation(format!(
+                "unknown control family {unknown:?} on {}; expected one of {known_families:?}",
+                item.artifact_id
+            )));
+        }
+    }
     let controls = controls_for_capabilities(&req.enabled_capabilities);
     if controls.is_empty() {
         return Err(CoreError::EvidenceOsValidation(

@@ -7,7 +7,8 @@
 
 use super::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
 use super::text_lines::{
-    check_line_range, line_count, locator_value, normalized_text_sha256, TEXT_LINE_RANGE_V1,
+    check_line_range, check_range_not_blank, line_count, locator_value, non_blank_prefix,
+    normalized_text_sha256, TEXT_LINE_RANGE_V1,
 };
 use crate::determinism::run_id::sha256_hex;
 use crate::error::{CoreError, CoreResult};
@@ -53,6 +54,8 @@ pub struct CarriedSource {
     pub sha256: String,
     /// SHA-256 of the line-ending-normalized text, as citations record it.
     pub normalized_sha256: String,
+    /// See `text_lines::non_blank_prefix`: lets a citation of only blank lines be refused.
+    pub non_blank_prefix: Vec<u32>,
     pub bytes: u64,
     pub lines: u64,
 }
@@ -194,6 +197,7 @@ pub fn plan_binder(sources: &[SourceFileInput], claims: &[ClaimInput]) -> CoreRe
             artifact_id,
             file_name: name.to_string(),
             normalized_sha256: normalized_text_sha256(&source.text),
+            non_blank_prefix: non_blank_prefix(&source.text),
             text: source.text.clone(),
             sha256,
             bytes: source.text.len() as u64,
@@ -237,6 +241,13 @@ pub fn plan_binder(sources: &[SourceFileInput], claims: &[ClaimInput]) -> CoreRe
                     ))
                 })?;
             check_line_range(source.lines, citation.start_line, citation.end_line)
+                .and_then(|()| {
+                    check_range_not_blank(
+                        &source.non_blank_prefix,
+                        citation.start_line,
+                        citation.end_line,
+                    )
+                })
                 .map_err(|error| invalid(format!("{}: {error}", source.file_name)))?;
             let locator = locator_value(
                 citation.start_line,
@@ -421,6 +432,17 @@ mod tests {
             &[claim("c", cites[..MAX_CITATIONS_PER_CLAIM].to_vec())]
         )
         .is_ok());
+    }
+
+    #[test]
+    fn a_citation_of_only_blank_lines_is_refused() {
+        let sources = [source("a.md", "one\n\n  \ntwo")];
+        let error = plan_binder(&sources, &[claim("c", vec![cite("a.md", 2, 3)])])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only blank lines"), "{error}");
+        assert!(plan_binder(&sources, &[claim("c", vec![cite("a.md", 1, 2)])]).is_ok());
+        assert!(plan_binder(&sources, &[claim("c", vec![cite("a.md", 3, 4)])]).is_ok());
     }
 
     #[test]

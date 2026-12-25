@@ -92,8 +92,11 @@ The claim is cited as `TEXT_LINE_RANGE_V1`: `start_line` and `end_line`
 Normalization turns `\r\n` and lone `\r` into `\n` and changes nothing else;
 a final line break does not start another line. `citation_start_line` and
 `citation_end_line` are optional and come as a pair. With neither, the claim
-cites every line of `artifact_body`. A range that is past the last line, or an
-empty body (which has no lines), is rejected before the export starts.
+cites every line of `artifact_body`. A range that is past the last line, a range of
+only blank lines, or an empty body (which has no lines), is rejected before the
+export starts. `control_families_csv` names must be library families
+(`AccessControl`, `Auditability`, `DataProtection`, `NetworkGovernance`,
+`ModelGovernance`, `Traceability`); another name is rejected.
 
 `artifact_sha256`, when present, must be the lowercase SHA-256 of the exact
 UTF-8 bytes of `artifact_body`, including an empty body as zero bytes. The
@@ -104,32 +107,14 @@ fallback text or bytes.
 Invalid requests include both a malformed digest and a well-formed digest for
 different payload bytes:
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "demo_sha256",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"demo_sha256","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"0000000000000000000000000000000000000000000000000000000000000000","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
 Both invocations reject with a command error. The first digest fails format
