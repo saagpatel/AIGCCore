@@ -39,8 +39,10 @@ const isArchChange = (file) =>
 const isAdr = (file) => /^docs\/adr\/\d{4}-.*\.md$/.test(file);
 
 // True when a cfg predicate holds only under test: `test`, or `all(...)` with such a member.
-// `any(...)`, `not(...)` and `feature = "..."` do not.
+// `any(...)`, `not(...)` and `feature = "..."` do not. A predicate with a comment in it gets no
+// credit: its words could be the comment's.
 function requiresTest(predicate) {
+  if (/\/[/*]/.test(predicate)) return false;
   const t = predicate.match(/[A-Za-z_]\w*|"(?:\\.|[^"\\])*"|[(),=]/g) ?? [];
   let i = 0;
   const parse = () => {

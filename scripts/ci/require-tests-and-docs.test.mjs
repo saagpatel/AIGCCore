@@ -258,3 +258,14 @@ fn production() -> i32 { 2 }
   assert.deepEqual(check({ ...audit, source, patch: "@@ -7 +7 @@\n" }), missingTests);
   assert.deepEqual(check({ ...audit, source, patch: "@@ -4 +4 @@\n" }), []);
 });
+
+test("a comment inside a cfg predicate does not make it a test marker", () => {
+  for (const predicate of [
+    "all(unix /* test */)",
+    "all(unix, /* a /* test */ */ windows)",
+    "all(unix, // test\n windows)",
+  ]) {
+    const source = `#[cfg(${predicate})]\nfn production() -> i32 {\n    2\n}\n`;
+    assert.deepEqual(check({ ...audit, source, patch: "@@ -3,2 +3,2 @@\n" }), missingTests);
+  }
+});
