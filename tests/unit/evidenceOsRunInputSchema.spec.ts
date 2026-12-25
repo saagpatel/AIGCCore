@@ -50,3 +50,5 @@ describe("EvidenceOsRunInput citation range", () => {
     expect(validate({ ...base, artifact_sha256: null })).toBe(false);
   });
 });
+
+const plantedUnused = 1;

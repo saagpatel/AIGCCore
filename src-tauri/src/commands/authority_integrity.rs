@@ -147,6 +147,11 @@ mod authority_integrity_tests {
             .expect("environment test lock")
     }
 
+    #[test]
+    fn planted_failure() {
+        assert_eq!("a".len(), 2);
+    }
+
     fn request(endpoint: &str) -> InvokeRequest {
         InvokeRequest {
             cmd: "authority_integrity_probe_adapter".into(),
