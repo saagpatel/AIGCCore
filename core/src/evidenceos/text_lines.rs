@@ -81,7 +81,9 @@ pub fn non_blank_prefix(raw: &str) -> Vec<u32> {
 /// Refuse a range that exists but holds only blank lines: a citation of nothing.
 pub fn check_range_not_blank(prefix: &[u32], start_line: u64, end_line: u64) -> CoreResult<()> {
     let (start, end) = (start_line as usize, end_line as usize);
-    if end >= prefix.len() || start == 0 || prefix[end] == prefix[start - 1] {
+    // Reversed, zero and past-the-end ranges hold nothing to cite either; check
+    // them first so the lookups below cannot go out of bounds.
+    if start == 0 || start > end || end >= prefix.len() || prefix[end] == prefix[start - 1] {
         return Err(CoreError::EvidenceOsValidation(format!(
             "line range {start_line}-{end_line} holds only blank lines, so it cites nothing"
         )));
@@ -142,6 +144,15 @@ mod tests {
         assert!(text_line_locator(text, 4, 5).is_ok());
         assert!(text_line_locator(text, 2, 5).is_ok());
         assert_eq!(non_blank_prefix(text), vec![0, 1, 1, 1, 1, 2]);
+        // The public helper itself never panics on a reversed, zero or past-the-end range.
+        let one_line = non_blank_prefix("only");
+        for (start, end) in [(3, 1), (0, 1), (2, 2), (1, 0), (u64::MAX, 1)] {
+            assert!(
+                check_range_not_blank(&one_line, start, end).is_err(),
+                "{start}-{end}"
+            );
+        }
+        assert!(check_range_not_blank(&one_line, 1, 1).is_ok());
     }
 
     #[test]

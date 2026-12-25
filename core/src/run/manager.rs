@@ -443,7 +443,7 @@ impl RunManager {
             run_id: req.run_id.clone(),
             vault_id: req.vault_id.clone(),
             actor: Actor::System,
-            details: export_completed_details(&bundle_zip, &bundle_sha),
+            details: export_completed_details(bundle_zip, &bundle_sha),
             prev_event_hash: String::new(),
             event_hash: String::new(),
         })?;
