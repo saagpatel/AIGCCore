@@ -48,3 +48,8 @@ fn adapter_error_envelope_categories_are_stable() {
     let ns = classify_adapter_error("unsupported feature");
     assert_eq!(ns.error.category, "NOT_SUPPORTED");
 }
+
+#[test]
+fn measured_rust_change() {
+    assert_eq!("a".len(), 1);
+}
