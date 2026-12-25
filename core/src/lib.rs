@@ -10,3 +10,5 @@ pub mod storage;
 pub mod validator;
 
 pub mod error;
+
+// planted: reqwest::get
