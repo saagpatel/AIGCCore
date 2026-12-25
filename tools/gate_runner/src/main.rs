@@ -7,7 +7,9 @@ use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
-use aigc_core::evidenceos::text_lines::{text_line_locator, TEXT_LINE_RANGE_V1};
+use aigc_core::evidenceos::text_lines::{
+    normalized_text_sha256, text_line_locator, TEXT_LINE_RANGE_V1,
+};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::allowlist::AllowlistEntry;
 use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
@@ -234,6 +236,25 @@ fn make_self_audit_inputs(bundle_root: &Path, policy_mode: PolicyMode) -> Eviden
     let _ = audit
         .append(AuditEvent {
             ts_utc: fixed_ts(),
+            event_type: "ARTIFACT_INGESTED".to_string(),
+            run_id: run_id.clone(),
+            vault_id: vault_id.clone(),
+            actor: Actor::System,
+            details: json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": input_sha,
+                "content_type": "text/plain",
+                "size_bytes": input_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
+            }),
+            prev_event_hash: "".to_string(),
+            event_hash: "".to_string(),
+        })
+        .unwrap();
+    let _ = audit
+        .append(AuditEvent {
+            ts_utc: fixed_ts(),
             event_type: "EGRESS_REQUEST_BLOCKED".to_string(),
             run_id: run_id.clone(),
             vault_id: vault_id.clone(),
@@ -312,7 +333,7 @@ fn make_self_audit_inputs(bundle_root: &Path, policy_mode: PolicyMode) -> Eviden
                 "output_path": deliverable_rel,
                 "output_claim_locator": {
                     "locator_type": "TEXT_LINE_RANGE_V1",
-                    "locator": { "start_line": 1, "end_line": 2, "text_sha256": sha256_hex(b"This is a claim.\n") }
+                    "locator": { "start_line": 1, "end_line": 2, "text_sha256": normalized_text_sha256(&String::from_utf8_lossy(&deliverable_md)) }
                 },
                 "citations": [
                     { "citation_index": 0, "artifact_id": artifact_id, "locator_type": "PDF_TEXT_SPAN_V1", "locator": { "page_index": 0, "start_char": 0, "end_char": 12, "text_sha256": sha256_hex(b"hello evidence") } }
@@ -562,6 +583,25 @@ fn make_evidenceos_inputs(policy_mode: PolicyMode) -> EvidenceBundleInputs {
             details: json!({
                 "allowlist_hash_sha256": sha256_hex(b""),
                 "allowlist_count": 0
+            }),
+            prev_event_hash: "".to_string(),
+            event_hash: "".to_string(),
+        })
+        .unwrap();
+    let _ = audit
+        .append(AuditEvent {
+            ts_utc: fixed_ts(),
+            event_type: "ARTIFACT_INGESTED".to_string(),
+            run_id: run_id.clone(),
+            vault_id: vault_id.clone(),
+            actor: Actor::System,
+            details: json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": input_sha,
+                "content_type": "text/plain",
+                "size_bytes": input_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
             }),
             prev_event_hash: "".to_string(),
             event_hash: "".to_string(),
