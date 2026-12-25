@@ -1,4 +1,5 @@
 # Source: AGENTS.md
+# On GitHub, quality-gates.yml runs the cargo lines, `pnpm build` and the rest side by side.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 pnpm lint
