@@ -8,6 +8,7 @@ pub fn app_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Buil
         commands::network::get_network_snapshot,
         commands::evidenceos::list_control_library,
         commands::evidenceos::generate_evidenceos_bundle,
+        commands::evidenceos::generate_evidence_binder,
     ])
 }
 
@@ -17,6 +18,7 @@ pub fn app_builder<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Buil
         commands::network::get_network_snapshot,
         commands::evidenceos::list_control_library,
         commands::evidenceos::generate_evidenceos_bundle,
+        commands::evidenceos::generate_evidence_binder,
         commands::authority_integrity::authority_integrity_probe_adapter
     ])
 }

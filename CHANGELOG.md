@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blob IDs, pack IDs and deliverable paths are validated; absolute paths, `..` and symlinked parents are rejected.
 - Exported ZIPs are created with mode 0600 on unix.
 
+### Added
+
+- Evidence binder: `generate_evidence_binder` exports up to 12 text or Markdown files and the claims that cite their lines. Claims with no citation are listed apart as unsupported. The validator checks each line citation against the carried file (ADR 0015).
+
 ### Fixed
 
 - Exporting with "ALL" capabilities now covers all six controls instead of Traceability alone, so the default form lists the controls with no evidence. The pack version is 1.1.0 (ADR 0014).

@@ -210,3 +210,59 @@ The TypeScript invocation envelope is covered separately by
 `src/ui/authorityIntegrity.spec.ts`; there is no single cross-language test from
 executing frontend code through the dependency sensor, so this evidence does
 not claim a frontend-to-dependency `FULL_PATH` result.
+
+## Command: `generate_evidence_binder`
+
+Purpose: export several text or Markdown files and the claims that cite their
+lines as one bundle. Implementation:
+`commands/evidenceos.rs` delegates to `export/mod.rs`, which shares its pipeline
+with `generate_evidenceos_bundle`.
+
+Request:
+
+```json
+{
+  "input": {
+    "enabled_capabilities": [],
+    "artifact_tags_csv": "ESSAY",
+    "control_families_csv": "Traceability",
+    "sources": [{ "file_name": "notes.md", "text": "first line\nsecond line" }],
+    "claims": [
+      {
+        "text": "The second line exists.",
+        "citations": [{ "file_name": "notes.md", "start_line": 2, "end_line": 2 }]
+      },
+      { "text": "A claim nothing backs.", "citations": [] }
+    ]
+  }
+}
+```
+
+Limits: 1 to 12 files, each at most 1,000,000 bytes and 4,000,000 bytes in all;
+names end in `.txt`, `.md` or `.markdown` and are unique; no file may be
+empty or hold a NUL character. 1 to 200 claims, each at most 4,000 characters
+and 20 citations. A citation must name a loaded file and a range that exists in
+it (1-based, inclusive, after line endings are normalized). A bad request is
+rejected before anything is written. The response is the same as for
+`generate_evidenceos_bundle`.
+
+The bundle differs from the single-text export in these ways:
+
+- `inputs_snapshot/policy_snapshot.json` records
+  `export_profile.inputs: "INCLUDE_INPUT_BYTES"`, and each file is carried at
+  `inputs_snapshot/artifacts/<artifact_id>/bytes`. Anyone who opens the bundle
+  can read the full text of every file, so the desktop form lists the files
+  before export.
+- `exports/evidenceos/attachments/sources_manifest.json` maps each
+  `artifact_id` to its file name, path, SHA-256, byte count and line count.
+- Claims with at least one citation are the strict claims (`C0001`, ...) in
+  `citations_map.json` and the narrative. Claims with none are listed in
+  `exports/evidenceos/attachments/unsupported_claims.json` (`U0001`, ...) and
+  are never exported as strict claims.
+- The bundle validator re-reads every carried file. Each must be listed in the
+  manifest and the run manifest at its own `inputs_snapshot/artifacts/` path
+  and match both hashes. A text line citation fails if its file is missing or
+  changed, its range does not exist, or its hash does not match the normalized
+  text. Only the citations into a changed file fail.
+
+See `docs/adr/0015-evidence-binder.md`.

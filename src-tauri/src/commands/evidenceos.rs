@@ -1,4 +1,5 @@
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
+use aigc_core::evidenceos::binder::{ClaimInput, SourceFileInput};
 use aigc_core::evidenceos::control_library::{controls_for_capabilities, ControlDefinition};
 use serde::{Deserialize, Serialize};
 
@@ -44,4 +45,23 @@ pub(crate) fn generate_evidenceos_bundle(
     input: EvidenceOsRunInput,
 ) -> Result<EvidenceOsRunResult, String> {
     crate::export::generate_evidenceos_bundle(input)
+}
+
+/// Up to twelve text or Markdown files and the claims that cite their lines.
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct EvidenceBinderInput {
+    /// Capability names to map; empty means all six.
+    pub(crate) enabled_capabilities: Vec<String>,
+    pub(crate) artifact_tags_csv: String,
+    pub(crate) control_families_csv: String,
+    pub(crate) sources: Vec<SourceFileInput>,
+    /// A claim with no citations is listed as unsupported, not exported as strict.
+    pub(crate) claims: Vec<ClaimInput>,
+}
+
+#[tauri::command]
+pub(crate) fn generate_evidence_binder(
+    input: EvidenceBinderInput,
+) -> Result<EvidenceOsRunResult, String> {
+    crate::export::generate_evidence_binder(input)
 }

@@ -1,4 +1,4 @@
-use crate::commands::evidenceos::{EvidenceOsRunInput, EvidenceOsRunResult};
+use crate::commands::evidenceos::{EvidenceBinderInput, EvidenceOsRunInput, EvidenceOsRunResult};
 use aigc_core::audit::event::{Actor, AuditEvent};
 use aigc_core::audit::log::AuditLog;
 use aigc_core::determinism::json_canonical;
@@ -6,6 +6,7 @@ use aigc_core::determinism::run_id::sha256_hex;
 use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, ArtifactHashRow};
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::schemas::*;
+use aigc_core::evidenceos::binder::{plan_binder, BinderPlan};
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
 use aigc_core::evidenceos::text_lines::{text_line_locator, whole_text_range, TEXT_LINE_RANGE_V1};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
@@ -22,6 +23,30 @@ const LOG_TARGET: &str = "aigc_core_tauri::export::cleanup";
 static RUNTIME_DIR_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static EXECUTABLE_SHA256: OnceLock<String> = OnceLock::new();
 
+/// Everything that differs between the single-text export and the binder
+/// export. The rest of the pipeline is shared.
+struct ExportSpec {
+    /// Command name recorded as the producer in the evidence authority.
+    entrypoint: &'static str,
+    /// Text the run id is derived from. The same inputs give the same run.
+    fingerprint_seed: String,
+    enabled_capabilities: Vec<String>,
+    inputs: Vec<InputArtifact>,
+    tags: Vec<String>,
+    evidence_items: Vec<EvidenceItem>,
+    claims: Vec<NarrativeClaimInput>,
+    /// Present for a binder: carries the source files and writes the page.
+    binder: Option<BinderPlan>,
+}
+
+struct InputArtifact {
+    artifact_id: String,
+    sha256: String,
+    bytes: u64,
+    /// Where the raw bytes sit in the bundle. None when only the hash is kept.
+    bundle_path: Option<String>,
+}
+
 pub(crate) fn generate_evidenceos_bundle(
     input: EvidenceOsRunInput,
 ) -> Result<EvidenceOsRunResult, String> {
@@ -33,14 +58,128 @@ pub(crate) fn generate_evidenceos_bundle(
     // Resolve the cited lines before anything is written, so a range that does
     // not exist leaves no files behind.
     let citation_locator = citation_locator_for(&input)?;
-    let network_policy = NetworkSnapshot::offline_policy();
     let artifact_id = format!("a_ui_{}", &artifact_sha[..8]);
-    let manifest_inputs_fingerprint =
-        sha256_hex(format!("{}:{}", artifact_id, artifact_sha).as_bytes());
+
+    let tags = csv_to_vec(&input.artifact_tags_csv);
+    let control_families = csv_to_vec(&input.control_families_csv);
+    let claim_text = if input.claim_text.trim().is_empty() {
+        "EvidenceOS generated local artifacts under the declared offline policy; no model, adapter, vault encryption, or network traffic measurement was used."
+            .to_string()
+    } else {
+        input.claim_text.clone()
+    };
+
+    let spec = ExportSpec {
+        entrypoint: "generate_evidenceos_bundle",
+        fingerprint_seed: format!("{}:{}", artifact_id, artifact_sha),
+        // An empty list reaches the control library, which reads it as all six
+        // capabilities. It is never narrowed to one control here.
+        enabled_capabilities: input.enabled_capabilities.clone(),
+        inputs: vec![InputArtifact {
+            artifact_id: artifact_id.clone(),
+            sha256: artifact_sha.clone(),
+            bytes: artifact_bytes.len() as u64,
+            bundle_path: None,
+        }],
+        tags: tags.clone(),
+        evidence_items: vec![EvidenceItem {
+            artifact_id: artifact_id.clone(),
+            artifact_sha256: artifact_sha.clone(),
+            title: if input.artifact_title.trim().is_empty() {
+                "User provided evidence artifact".to_string()
+            } else {
+                input.artifact_title.clone()
+            },
+            tags,
+            control_family_labels: if control_families.is_empty() {
+                vec!["Traceability".to_string()]
+            } else {
+                control_families
+            },
+        }],
+        claims: vec![NarrativeClaimInput {
+            claim_id: "C0001".to_string(),
+            text: claim_text,
+            citations: vec![CitationInput {
+                artifact_id,
+                locator_type: TEXT_LINE_RANGE_V1.to_string(),
+                locator: citation_locator,
+            }],
+        }],
+        binder: None,
+    };
+    export_spec(spec, &invocation_arguments_sha256)
+}
+
+/// Export several source files and the claims that cite them as one bundle
+/// as one bundle.
+pub(crate) fn generate_evidence_binder(
+    input: EvidenceBinderInput,
+) -> Result<EvidenceOsRunResult, String> {
+    let invocation_arguments_sha256 = command_arguments_sha256(&input)?;
+    // Refuse bad files, bad ranges and unknown file names before anything is written.
+    let plan = plan_binder(&input.sources, &input.claims).map_err(|e| e.to_string())?;
+    let tags = csv_to_vec(&input.artifact_tags_csv);
+    let control_families = csv_to_vec(&input.control_families_csv);
+    let control_families = if control_families.is_empty() {
+        vec!["Traceability".to_string()]
+    } else {
+        control_families
+    };
+
+    // The run follows the files and the claims, so changing either is a new run.
+    let claims_sha = sha256_hex(
+        &json_canonical::to_canonical_bytes(&json!({
+            "supported": plan.supported,
+            "unsupported": plan.unsupported.iter().map(|c| (&c.claim_id, &c.text)).collect::<Vec<_>>(),
+        }))
+        .map_err(|e| e.to_string())?,
+    );
+    let mut seed = plan
+        .sources
+        .iter()
+        .map(|source| {
+            format!(
+                "{}:{}:{}",
+                source.artifact_id, source.sha256, source.file_name
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    seed.push_str(&format!("\nclaims:{claims_sha}"));
+
+    let spec = ExportSpec {
+        entrypoint: "generate_evidence_binder",
+        fingerprint_seed: seed,
+        enabled_capabilities: input.enabled_capabilities.clone(),
+        inputs: plan
+            .sources
+            .iter()
+            .map(|source| InputArtifact {
+                artifact_id: source.artifact_id.clone(),
+                sha256: source.sha256.clone(),
+                bytes: source.bytes,
+                bundle_path: Some(source.bundle_path.clone()),
+            })
+            .collect(),
+        evidence_items: plan.evidence_items(&tags, &control_families),
+        claims: plan.supported.clone(),
+        tags,
+        binder: Some(plan),
+    };
+    export_spec(spec, &invocation_arguments_sha256)
+}
+
+fn export_spec(
+    spec: ExportSpec,
+    invocation_arguments_sha256: &str,
+) -> Result<EvidenceOsRunResult, String> {
+    let network_policy = NetworkSnapshot::offline_policy();
+    let manifest_inputs_fingerprint = sha256_hex(spec.fingerprint_seed.as_bytes());
     let run_id = format!("r_{}", &manifest_inputs_fingerprint[..32]);
     let vault_id = format!("v_local_{}", &manifest_inputs_fingerprint[..32]);
     let pack_id = "evidenceos".to_string();
-    // 1.1.0: "all capabilities" now means all six controls, and a citation names
+    // 1.1.0: "all capabilities" means all six controls, and a citation names
     // real lines of the cited text. Older packs used 1.0.0. See ADR 0014.
     let pack_version = "1.1.0".to_string();
 
@@ -99,56 +238,24 @@ pub(crate) fn generate_evidenceos_bundle(
             .map_err(|e| e.to_string())?;
     }
 
-    let tags = csv_to_vec(&input.artifact_tags_csv);
-    let control_families = csv_to_vec(&input.control_families_csv);
-    // An empty list reaches the control library, which reads it as all six
-    // capabilities. It is never narrowed to one control here.
-    let enabled_capabilities = input.enabled_capabilities.clone();
-    let claim_text = if input.claim_text.trim().is_empty() {
-        "EvidenceOS generated local artifacts under the declared offline policy; no model, adapter, vault encryption, or network traffic measurement was used."
-            .to_string()
-    } else {
-        input.claim_text.clone()
-    };
-
+    let tags = spec.tags.clone();
     let req = EvidenceOsRequest {
         determinism_enabled: true,
         pack_id: pack_id.clone(),
         pack_version: pack_version.clone(),
         run_id: run_id.clone(),
         policy_mode: PolicyMode::STRICT,
-        enabled_capabilities,
-        evidence_items: vec![EvidenceItem {
-            artifact_id: artifact_id.clone(),
-            artifact_sha256: artifact_sha.clone(),
-            title: if input.artifact_title.trim().is_empty() {
-                "User provided evidence artifact".to_string()
-            } else {
-                input.artifact_title.clone()
-            },
-            tags: tags.clone(),
-            control_family_labels: if control_families.is_empty() {
-                vec!["Traceability".to_string()]
-            } else {
-                control_families
-            },
-        }],
-        narrative_claims: vec![NarrativeClaimInput {
-            claim_id: "C0001".to_string(),
-            text: claim_text,
-            citations: vec![CitationInput {
-                artifact_id: artifact_id.clone(),
-                locator_type: TEXT_LINE_RANGE_V1.to_string(),
-                locator: citation_locator,
-            }],
-        }],
+        enabled_capabilities: spec.enabled_capabilities.clone(),
+        evidence_items: spec.evidence_items.clone(),
+        narrative_claims: spec.claims.clone(),
     };
 
     let generated = generate_evidenceos_artifacts(&req).map_err(|e| e.to_string())?;
 
-    let templates_rel = format!("exports/{}/attachments/templates_used.json", pack_id);
-    let citations_rel = format!("exports/{}/attachments/citations_map.json", pack_id);
-    let redactions_rel = format!("exports/{}/attachments/redactions_map.json", pack_id);
+    let attachments_prefix = format!("exports/{}/attachments/", pack_id);
+    let templates_rel = format!("{attachments_prefix}templates_used.json");
+    let citations_rel = format!("{attachments_prefix}citations_map.json");
+    let redactions_rel = format!("{attachments_prefix}redactions_map.json");
 
     let templates_bytes = json_canonical::to_canonical_bytes(&generated.templates_used_json)
         .map_err(|e| e.to_string())?;
@@ -157,14 +264,46 @@ pub(crate) fn generate_evidenceos_bundle(
     let redactions_bytes = json_canonical::to_canonical_bytes(&generated.redactions_map_json)
         .map_err(|e| e.to_string())?;
 
-    let mut hash_rows = vec![ArtifactHashRow {
-        artifact_id: artifact_id.clone(),
-        bundle_rel_path: String::new(),
-        sha256: req.evidence_items[0].artifact_sha256.clone(),
-        bytes: artifact_bytes.len() as u64,
-        content_type: "text/plain".to_string(),
-        logical_role: "INPUT".to_string(),
-    }];
+    // A binder adds the raw source bytes (input artifacts, hashed in the input
+    // rows) and, under attachments, the page and the lists that say which
+    // claims are unsupported.
+    let mut extra_files: Vec<(String, Vec<u8>, String)> = Vec::new();
+    let mut attachment_files: Vec<(String, Vec<u8>, String)> = Vec::new();
+    if let Some(plan) = &spec.binder {
+        for source in &plan.sources {
+            extra_files.push((
+                source.bundle_path.clone(),
+                source.text.as_bytes().to_vec(),
+                "text/plain".to_string(),
+            ));
+        }
+        attachment_files.push((
+            format!("{attachments_prefix}sources_manifest.json"),
+            json_canonical::to_canonical_bytes(&plan.sources_manifest_json(&pack_id, &run_id))
+                .map_err(|e| e.to_string())?,
+            "application/json".to_string(),
+        ));
+        attachment_files.push((
+            format!("{attachments_prefix}unsupported_claims.json"),
+            json_canonical::to_canonical_bytes(&plan.unsupported_claims_json(&pack_id, &run_id))
+                .map_err(|e| e.to_string())?,
+            "application/json".to_string(),
+        ));
+    }
+    extra_files.extend(attachment_files.iter().cloned());
+
+    let mut hash_rows: Vec<ArtifactHashRow> = spec
+        .inputs
+        .iter()
+        .map(|input| ArtifactHashRow {
+            artifact_id: input.artifact_id.clone(),
+            bundle_rel_path: input.bundle_path.clone().unwrap_or_default(),
+            sha256: input.sha256.clone(),
+            bytes: input.bytes,
+            content_type: "text/plain".to_string(),
+            logical_role: "INPUT".to_string(),
+        })
+        .collect();
     for (path, bytes, content_type) in &generated.deliverables {
         hash_rows.push(ArtifactHashRow {
             artifact_id: format!("o:{}", path),
@@ -175,30 +314,24 @@ pub(crate) fn generate_evidenceos_bundle(
             logical_role: "DELIVERABLE".to_string(),
         });
     }
-    hash_rows.push(ArtifactHashRow {
-        artifact_id: format!("o:{}", templates_rel),
-        bundle_rel_path: templates_rel.clone(),
-        sha256: sha256_hex(&templates_bytes),
-        bytes: templates_bytes.len() as u64,
-        content_type: "application/json".to_string(),
-        logical_role: "ATTACHMENT".to_string(),
-    });
-    hash_rows.push(ArtifactHashRow {
-        artifact_id: format!("o:{}", citations_rel),
-        bundle_rel_path: citations_rel.clone(),
-        sha256: sha256_hex(&citations_bytes),
-        bytes: citations_bytes.len() as u64,
-        content_type: "application/json".to_string(),
-        logical_role: "ATTACHMENT".to_string(),
-    });
-    hash_rows.push(ArtifactHashRow {
-        artifact_id: format!("o:{}", redactions_rel),
-        bundle_rel_path: redactions_rel.clone(),
-        sha256: sha256_hex(&redactions_bytes),
-        bytes: redactions_bytes.len() as u64,
-        content_type: "application/json".to_string(),
-        logical_role: "ATTACHMENT".to_string(),
-    });
+    for (path, bytes, content_type) in [
+        (&templates_rel, &templates_bytes, "application/json"),
+        (&citations_rel, &citations_bytes, "application/json"),
+        (&redactions_rel, &redactions_bytes, "application/json"),
+    ]
+    .into_iter()
+    .map(|(p, b, c)| (p.clone(), b.clone(), c.to_string()))
+    .chain(attachment_files.iter().cloned())
+    {
+        hash_rows.push(ArtifactHashRow {
+            artifact_id: format!("o:{}", path),
+            bundle_rel_path: path,
+            sha256: sha256_hex(&bytes),
+            bytes: bytes.len() as u64,
+            content_type,
+            logical_role: "ATTACHMENT".to_string(),
+        });
+    }
     let artifact_hashes_csv = render_artifact_hashes_csv(hash_rows).map_err(|e| e.to_string())?;
 
     let outputs: Vec<ManifestOutputRef> = generated
@@ -213,11 +346,8 @@ pub(crate) fn generate_evidenceos_bundle(
         })
         .collect();
 
-    let evidence_authority = local_export_authority(
-        &run_id,
-        "generate_evidenceos_bundle",
-        &invocation_arguments_sha256,
-    )?;
+    let evidence_authority =
+        local_export_authority(&run_id, spec.entrypoint, invocation_arguments_sha256)?;
     let bundle_inputs = EvidenceBundleInputs {
         run_manifest: RunManifest {
             run_id: run_id.clone(),
@@ -227,13 +357,17 @@ pub(crate) fn generate_evidenceos_bundle(
                 enabled: true,
                 manifest_inputs_fingerprint,
             },
-            inputs: vec![ManifestArtifactRef {
-                artifact_id: artifact_id.clone(),
-                sha256: req.evidence_items[0].artifact_sha256.clone(),
-                bytes: artifact_bytes.len() as u64,
-                mime_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-            }],
+            inputs: spec
+                .inputs
+                .iter()
+                .map(|input| ManifestArtifactRef {
+                    artifact_id: input.artifact_id.clone(),
+                    sha256: input.sha256.clone(),
+                    bytes: input.bytes,
+                    mime_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                })
+                .collect(),
             outputs,
             model_calls: vec![],
             eval: EvalSummary {
@@ -266,16 +400,20 @@ pub(crate) fn generate_evidenceos_bundle(
         },
         artifact_hashes_csv,
         artifact_list: ArtifactList {
-            artifacts: vec![ArtifactListEntry {
-                artifact_id,
-                sha256: req.evidence_items[0].artifact_sha256.clone(),
-                bytes: artifact_bytes.len() as u64,
-                content_type: "text/plain".to_string(),
-                logical_role: "INPUT".to_string(),
-                classification: "Internal".to_string(),
-                tags,
-                retention_policy_id: "ret_default".to_string(),
-            }],
+            artifacts: spec
+                .inputs
+                .iter()
+                .map(|input| ArtifactListEntry {
+                    artifact_id: input.artifact_id.clone(),
+                    sha256: input.sha256.clone(),
+                    bytes: input.bytes,
+                    content_type: "text/plain".to_string(),
+                    logical_role: "INPUT".to_string(),
+                    classification: "Internal".to_string(),
+                    tags: tags.clone(),
+                    retention_policy_id: "ret_default".to_string(),
+                })
+                .collect(),
         },
         policy_snapshot: PolicySnapshot {
             policy_mode: PolicyMode::STRICT,
@@ -284,7 +422,12 @@ pub(crate) fn generate_evidenceos_bundle(
                 pdf_determinism_enabled: true,
             },
             export_profile: ExportProfile {
-                inputs: InputExportProfile::HASH_ONLY,
+                // A binder carries its input bytes, which is the opt-in profile.
+                inputs: if spec.binder.is_some() {
+                    InputExportProfile::INCLUDE_INPUT_BYTES
+                } else {
+                    InputExportProfile::HASH_ONLY
+                },
             },
             encryption_at_rest: false,
             encryption_algorithm: None,
@@ -298,7 +441,7 @@ pub(crate) fn generate_evidenceos_bundle(
             templates_used_json: generated.templates_used_json,
             citations_map_json: Some(generated.citations_map_json),
             redactions_map_json: Some(generated.redactions_map_json),
-            extra_files: vec![],
+            extra_files,
         },
     };
 
@@ -947,6 +1090,12 @@ mod tests {
             serde_json::from_str(&read_zip_text(&result.bundle_path, "BUNDLE_INFO.json")).unwrap();
         assert_eq!(bundle_info["pack_version"], "1.1.0");
         assert_eq!(citations["pack_version"], "1.1.0");
+        let policy: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "inputs_snapshot/policy_snapshot.json",
+        ))
+        .unwrap();
+        assert_eq!(policy["export_profile"]["inputs"], "HASH_ONLY");
 
         let summary = aigc_core::validator::BundleValidator::new_v3()
             .validate_zip(
@@ -996,5 +1145,234 @@ mod tests {
                 "{body:?} {start:?} {end:?}: {error}"
             );
         }
+    }
+    fn binder_fixture() -> EvidenceBinderInput {
+        use aigc_core::evidenceos::binder::{CitationRefInput, ClaimInput, SourceFileInput};
+        let sources = (1..=12)
+            .map(|n| SourceFileInput {
+                file_name: format!("f{n:02}.md"),
+                text: (1..=6)
+                    .map(|line| format!("file {n} line {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            })
+            .collect();
+        let cite = |n: u32, start: u64, end: u64| CitationRefInput {
+            file_name: format!("f{n:02}.md"),
+            start_line: start,
+            end_line: end,
+        };
+        let mut claims: Vec<ClaimInput> = (1..=6)
+            .map(|n| ClaimInput {
+                text: format!("Claim about file {n}"),
+                citations: vec![cite(n, 2, 3)],
+            })
+            .collect();
+        claims[0].citations.push(cite(12, 1, 1));
+        claims.push(ClaimInput {
+            text: "Nothing backs this one".to_string(),
+            citations: vec![],
+        });
+        claims.push(ClaimInput {
+            text: "Nor this one".to_string(),
+            citations: vec![],
+        });
+        EvidenceBinderInput {
+            enabled_capabilities: vec![],
+            artifact_tags_csv: "ESSAY".to_string(),
+            control_families_csv: "Traceability".to_string(),
+            sources,
+            claims,
+        }
+    }
+
+    fn bundle_with_entry_replaced(
+        path: &str,
+        entry: &str,
+        replacement: &str,
+    ) -> std::path::PathBuf {
+        let source = fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(source).unwrap();
+        let out_path = std::env::temp_dir().join(format!(
+            "aigc-tampered-{}-{}.zip",
+            std::process::id(),
+            RUNTIME_DIR_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut writer = zip::ZipWriter::new(fs::File::create(&out_path).unwrap());
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            if name == entry {
+                bytes = replacement.as_bytes().to_vec();
+            }
+            writer
+                .start_file(name, zip::write::FileOptions::<()>::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, &bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        out_path
+    }
+
+    /// The bundle path of a carried source, from the sources manifest.
+    fn carried_source_path(bundle_path: &str, file_name: &str) -> String {
+        let manifest: serde_json::Value = serde_json::from_str(&read_zip_text(
+            bundle_path,
+            "exports/evidenceos/attachments/sources_manifest.json",
+        ))
+        .unwrap();
+        manifest["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["file_name"] == file_name)
+            .unwrap()["bundle_path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn binder_export_carries_twelve_files_and_keeps_unsupported_claims_apart() {
+        let result = generate_evidence_binder(binder_fixture()).expect("binder export completes");
+        let summary = aigc_core::validator::BundleValidator::new_v3()
+            .validate_zip(
+                std::path::Path::new(&result.bundle_path),
+                PolicyMode::STRICT,
+            )
+            .expect("exported bundle should be inspectable");
+        assert_eq!(summary.overall, "PASS", "{:?}", summary.checks);
+
+        let manifest: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/sources_manifest.json",
+        ))
+        .unwrap();
+        assert_eq!(manifest["sources"].as_array().unwrap().len(), 12);
+        let policy: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "inputs_snapshot/policy_snapshot.json",
+        ))
+        .unwrap();
+        // Carried input bytes are the opt-in profile, not hash-only.
+        assert_eq!(policy["export_profile"]["inputs"], "INCLUDE_INPUT_BYTES");
+        let f03 = carried_source_path(&result.bundle_path, "f03.md");
+        assert!(
+            f03.starts_with("inputs_snapshot/artifacts/a_src_03_"),
+            "{f03}"
+        );
+        assert_eq!(
+            read_zip_text(&result.bundle_path, &f03),
+            "file 3 line 1\nfile 3 line 2\nfile 3 line 3\nfile 3 line 4\nfile 3 line 5\nfile 3 line 6"
+        );
+
+        let citations: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/citations_map.json",
+        ))
+        .unwrap();
+        assert_eq!(citations["claims"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            citations["claims"][0]["citations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let strict_text = citations.to_string()
+            + &read_zip_text(
+                &result.bundle_path,
+                "exports/evidenceos/deliverables/evidence_narrative.md",
+            );
+        assert!(!strict_text.contains("Nothing backs this one"));
+
+        let unsupported: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/unsupported_claims.json",
+        ))
+        .unwrap();
+        let listed: Vec<&str> = unsupported["claims"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["Nothing backs this one", "Nor this one"]);
+
+        fs::remove_file(&result.bundle_path).unwrap();
+    }
+
+    #[test]
+    fn changing_one_carried_source_fails_only_its_own_citations() {
+        let result = generate_evidence_binder(binder_fixture()).expect("binder export completes");
+        let f03 = carried_source_path(&result.bundle_path, "f03.md");
+        let tampered = bundle_with_entry_replaced(
+            &result.bundle_path,
+            &f03,
+            "file 3 line 1\nfile 3 line 2 CHANGED\nfile 3 line 3",
+        );
+        let summary = aigc_core::validator::BundleValidator::new_v3()
+            .validate_zip(&tampered, PolicyMode::STRICT)
+            .expect("tampered bundle is still inspectable");
+        let citations = summary
+            .checks
+            .iter()
+            .find(|check| check.check_id == "CHK.CITATIONS.STRICT")
+            .unwrap();
+        assert_eq!(citations.result, "FAIL", "{}", citations.message);
+        assert!(
+            citations.message.contains("C0003#0 (f03.md)"),
+            "{}",
+            citations.message
+        );
+        for other in ["C0001", "C0002", "C0004", "C0005", "C0006"] {
+            assert!(!citations.message.contains(other), "{}", citations.message);
+        }
+        // The file hash list also notices the changed bytes.
+        let hashes = summary
+            .checks
+            .iter()
+            .find(|check| check.check_id == "CHK.ARTIFACT_HASHES.VERIFY")
+            .unwrap();
+        assert_eq!(hashes.result, "FAIL", "{}", hashes.message);
+        fs::remove_file(&tampered).unwrap();
+        fs::remove_file(&result.bundle_path).unwrap();
+    }
+
+    #[test]
+    fn binder_input_that_breaks_the_rules_is_refused() {
+        use aigc_core::evidenceos::binder::{CitationRefInput, SourceFileInput};
+        let mut thirteen = binder_fixture();
+        thirteen.sources.push(SourceFileInput {
+            file_name: "f13.md".to_string(),
+            text: "x".to_string(),
+        });
+        assert!(generate_evidence_binder(thirteen)
+            .unwrap_err()
+            .contains("at most 12"));
+
+        let mut pdf = binder_fixture();
+        pdf.sources[0].file_name = "essay.pdf".to_string();
+        assert!(generate_evidence_binder(pdf)
+            .unwrap_err()
+            .contains("only text and Markdown"));
+
+        let mut past_end = binder_fixture();
+        past_end.claims[1].citations = vec![CitationRefInput {
+            file_name: "f02.md".to_string(),
+            start_line: 5,
+            end_line: 9,
+        }];
+        assert!(generate_evidence_binder(past_end)
+            .unwrap_err()
+            .contains("past the last line"));
+
+        let mut unknown_capability = binder_fixture();
+        unknown_capability.enabled_capabilities = vec!["No Such Capability".to_string()];
+        assert!(generate_evidence_binder(unknown_capability)
+            .unwrap_err()
+            .contains("unknown capability"));
     }
 }

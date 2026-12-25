@@ -31,8 +31,7 @@ Two parts of an EvidenceOS export said more, or less, than they showed.
 - A capability name that is not in the control library is refused, including when it sits beside valid names. Before, unknown names in a mixed list were dropped without notice.
 - The `output_claim_locator` that points into `evidence_narrative.md` still hashes the claim text rather than the whole normalized narrative. It is unchanged here and is a known gap against the addendum.
 - The run id and input fingerprint still come from the artifact alone. Two exports of the same text that cite different lines, or map different capabilities, share a run id although their citation and mapping files differ. This predates the decision and is unchanged here.
-- A redaction cannot yet cover a line citation: the validator's text-span rule knows PDF character positions only. A line citation over text tagged PII, PHI, PCI or SECRET therefore still fails the redaction gate, as before. Supporting it needs the cited text to travel with the bundle.
-- The validator does not yet check that a cited range exists in carried source text. Source text is not in the bundle, only its hash. That check needs the text to travel with the bundle and is a separate decision.
+- The single-text export does not carry its text, so the validator cannot check that a cited range exists in it. ADR 0015 adds a binder export that carries its sources, with that check.
 
 ## Alternatives Considered
 
