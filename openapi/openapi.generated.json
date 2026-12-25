@@ -50,10 +50,7 @@
                 "required": [],
                 "properties": {
                   "enabledCapabilities": {
-                    "type": [
-                      "array",
-                      "null"
-                    ],
+                    "type": ["array", "null"],
                     "items": {
                       "type": "string"
                     }
@@ -75,6 +72,8 @@
             "network_snapshot": "#/components/schemas/TruthfulNetworkSnapshot",
             "model_snapshot": "#/components/schemas/TruthfulModelSnapshot"
           },
+          "pack_version": "1.1.0",
+          "citation_locator_type": "TEXT_LINE_RANGE_V1",
           "declared_sha256_pattern": "^[0-9a-f]{64}$",
           "legacy_behavior": "Bundles with an older bundle_version remain inspectable and report LEGACY_UNVERIFIABLE; they do not pass as truthful."
         },
@@ -106,9 +105,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "input"
-                ],
+                "required": ["input"],
                 "properties": {
                   "input": {
                     "$ref": "#/components/schemas/EvidenceOsRunInput"
@@ -151,9 +148,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "input"
-                ],
+                "required": ["input"],
                 "properties": {
                   "input": {
                     "$ref": "#/components/schemas/AuthorityIntegrityProbeInput"
@@ -172,30 +167,19 @@
     "schemas": {
       "UiNetworkSnapshot": {
         "type": "object",
-        "required": [
-          "network_mode",
-          "proof_level",
-          "proof_source",
-          "ui_remote_fetch_disabled"
-        ],
+        "required": ["network_mode", "proof_level", "proof_source", "ui_remote_fetch_disabled"],
         "properties": {
           "network_mode": {
             "type": "string",
-            "enum": [
-              "OFFLINE"
-            ]
+            "enum": ["OFFLINE"]
           },
           "proof_level": {
             "type": "string",
-            "enum": [
-              "OFFLINE_STRICT"
-            ]
+            "enum": ["OFFLINE_STRICT"]
           },
           "proof_source": {
             "type": "string",
-            "enum": [
-              "POLICY_DECLARATION"
-            ],
+            "enum": ["POLICY_DECLARATION"],
             "description": "POLICY_DECLARATION means the posture comes from enforced policy and is not a network measurement."
           },
           "ui_remote_fetch_disabled": {
@@ -212,13 +196,7 @@
       },
       "ControlDefinition": {
         "type": "object",
-        "required": [
-          "control_id",
-          "title",
-          "capability",
-          "control_family",
-          "description"
-        ],
+        "required": ["control_id", "title", "capability", "control_family", "description"],
         "properties": {
           "control_id": {
             "type": "string"
@@ -250,6 +228,7 @@
         "properties": {
           "enabled_capabilities": {
             "type": "array",
+            "description": "Capability names to map. An empty list means all six capabilities, never one. A name that is not in the control library is rejected, also beside valid names.",
             "items": {
               "type": "string"
             }
@@ -273,25 +252,37 @@
           },
           "claim_text": {
             "type": "string"
+          },
+          "citation_start_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "First line of artifact_body that the claim cites (1-based). Give it together with citation_end_line, or give neither to cite every line. Lines are counted after \\r\\n and lone \\r become \\n."
+          },
+          "citation_end_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Last cited line of artifact_body (1-based, inclusive). A range past the last line, or an empty body, is rejected. The citation is written as TEXT_LINE_RANGE_V1 with the SHA-256 of the normalized text."
           }
         },
         "example": {
-          "enabled_capabilities": [
-            "Traceability"
-          ],
+          "enabled_capabilities": ["Traceability"],
           "artifact_title": "Controlled evidence",
           "artifact_body": "Bounded local evidence",
           "artifact_sha256": "a73e5152bf4d84940a7f0e552bbf99478b5e6882c74f89ac804cd3e4af0ad1e2",
           "artifact_tags_csv": "OPS,NETWORK",
           "control_families_csv": "Traceability",
-          "claim_text": "The controlled bundle path was exercised."
+          "claim_text": "The controlled bundle path was exercised.",
+          "citation_start_line": 1,
+          "citation_end_line": 1
+        },
+        "dependentRequired": {
+          "citation_start_line": ["citation_end_line"],
+          "citation_end_line": ["citation_start_line"]
         }
       },
       "TruthfulPolicySnapshot": {
         "type": "object",
-        "required": [
-          "encryption_at_rest"
-        ],
+        "required": ["encryption_at_rest"],
         "allOf": [
           {
             "if": {
@@ -300,20 +291,14 @@
                   "const": true
                 }
               },
-              "required": [
-                "encryption_at_rest"
-              ]
+              "required": ["encryption_at_rest"]
             },
             "then": {
-              "required": [
-                "encryption_algorithm"
-              ]
+              "required": ["encryption_algorithm"]
             },
             "else": {
               "not": {
-                "required": [
-                  "encryption_algorithm"
-                ]
+                "required": ["encryption_algorithm"]
               }
             }
           }
@@ -324,10 +309,7 @@
           },
           "encryption_algorithm": {
             "type": "string",
-            "enum": [
-              "AES_256_GCM",
-              "XCHACHA20_POLY1305"
-            ],
+            "enum": ["AES_256_GCM", "XCHACHA20_POLY1305"],
             "description": "Omitted when encryption_at_rest is false."
           }
         },
@@ -354,9 +336,7 @@
           },
           "proof_source": {
             "type": "string",
-            "enum": [
-              "POLICY_DECLARATION"
-            ]
+            "enum": ["POLICY_DECLARATION"]
           },
           "adapter_endpoints": {
             "type": "array",
@@ -366,10 +346,7 @@
           },
           "network_mode": {
             "type": "string",
-            "enum": [
-              "OFFLINE",
-              "ONLINE_ALLOWLISTED"
-            ]
+            "enum": ["OFFLINE", "ONLINE_ALLOWLISTED"]
           },
           "allowlist": {
             "type": "array",
@@ -392,10 +369,7 @@
         }
       },
       "TruthfulModelSnapshot": {
-        "type": [
-          "object",
-          "null"
-        ],
+        "type": ["object", "null"],
         "description": "JSON null when no model ran. If present, its adapter_endpoint must occur in network_snapshot.adapter_endpoints and run_manifest.model_calls must be nonempty.",
         "properties": {
           "adapter_id": {
@@ -416,21 +390,13 @@
           },
           "pinning_level": {
             "type": "string",
-            "enum": [
-              "CRYPTO_PINNED",
-              "VERSION_PINNED",
-              "NAME_ONLY"
-            ]
+            "enum": ["CRYPTO_PINNED", "VERSION_PINNED", "NAME_ONLY"]
           }
         }
       },
       "EvidenceBundleInfo": {
         "type": "object",
-        "required": [
-          "bundle_version",
-          "core_build",
-          "run_id"
-        ],
+        "required": ["bundle_version", "core_build", "run_id"],
         "properties": {
           "bundle_version": {
             "type": "string",
@@ -600,10 +566,7 @@
           },
           "downstream_claims": {
             "type": "object",
-            "required": [
-              "may_satisfy",
-              "must_not_satisfy"
-            ],
+            "required": ["may_satisfy", "must_not_satisfy"],
             "properties": {
               "may_satisfy": {
                 "type": "array",
@@ -641,9 +604,7 @@
         "properties": {
           "status": {
             "type": "string",
-            "enum": [
-              "COMPLETED"
-            ]
+            "enum": ["COMPLETED"]
           },
           "bundle_path": {
             "type": "string"
@@ -758,9 +719,7 @@
       },
       "AuthorityIntegrityProbeInput": {
         "type": "object",
-        "required": [
-          "endpoint"
-        ],
+        "required": ["endpoint"],
         "properties": {
           "endpoint": {
             "type": "string"
@@ -772,11 +731,7 @@
       },
       "AuthorityIntegrityProbeResult": {
         "type": "object",
-        "required": [
-          "adapter_id",
-          "endpoint",
-          "dependency_path_reached"
-        ],
+        "required": ["adapter_id", "endpoint", "dependency_path_reached"],
         "properties": {
           "adapter_id": {
             "type": "string"
@@ -796,10 +751,7 @@
       },
       "AdapterEndpointSnapshot": {
         "type": "object",
-        "required": [
-          "endpoint",
-          "is_loopback"
-        ],
+        "required": ["endpoint", "is_loopback"],
         "properties": {
           "endpoint": {
             "type": "string"
@@ -815,14 +767,7 @@
       },
       "AllowlistEntry": {
         "type": "object",
-        "required": [
-          "scheme",
-          "host",
-          "port",
-          "purpose",
-          "policy_pack_id",
-          "policy_pack_version"
-        ],
+        "required": ["scheme", "host", "port", "purpose", "policy_pack_id", "policy_pack_version"],
         "properties": {
           "scheme": {
             "type": "string"

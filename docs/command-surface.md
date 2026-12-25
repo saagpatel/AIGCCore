@@ -63,7 +63,7 @@ Response entries have this shape (illustrative control identifier):
 Purpose: Run EvidenceOS capability mapping and strict-citation export through
 the kernel pipeline. Implementation: `commands/evidenceos.rs` delegates to
 `export/mod.rs`. The six base input fields are required by the serialized DTO;
-`artifact_sha256` is optional.
+`artifact_sha256`, `citation_start_line` and `citation_end_line` are optional.
 
 Request:
 
@@ -76,10 +76,27 @@ Request:
     "artifact_sha256": "a73e5152bf4d84940a7f0e552bbf99478b5e6882c74f89ac804cd3e4af0ad1e2",
     "artifact_tags_csv": "OPS,NETWORK",
     "control_families_csv": "Traceability",
-    "claim_text": "The controlled bundle path was exercised."
+    "claim_text": "The controlled bundle path was exercised.",
+    "citation_start_line": 1,
+    "citation_end_line": 1
   }
 }
 ```
+
+`enabled_capabilities` lists the capability names to map. An empty list means
+all six capabilities, not one. A name that is not in the control library is rejected, also beside valid names.
+
+The claim is cited as `TEXT_LINE_RANGE_V1`: `start_line` and `end_line`
+(1-based, inclusive) plus `text_sha256`, the SHA-256 of the normalized text.
+Normalization turns `\r\n` and lone `\r` into `\n` and changes nothing else;
+a final line break does not start another line. `citation_start_line` and
+`citation_end_line` are optional and come as a pair. Leave a bound out;
+`null` is rejected, as is a string, a negative number or a fraction. With neither, the claim
+cites every line of `artifact_body`. A range that is past the last line, a range of
+only blank lines, or an empty body (which has no lines), is rejected before the
+export starts. `control_families_csv` names must be library families
+(`AccessControl`, `Auditability`, `DataProtection`, `NetworkGovernance`,
+`ModelGovernance`, `Traceability`); another name is rejected.
 
 `artifact_sha256`, when present, must be the lowercase SHA-256 of the exact
 UTF-8 bytes of `artifact_body`, including an empty body as zero bytes. The
@@ -90,10 +107,12 @@ fallback text or bytes.
 Invalid requests include both a malformed digest and a well-formed digest for
 different payload bytes:
 
+<!-- prettier-ignore -->
 ```json
 {"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"demo_sha256","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
+<!-- prettier-ignore -->
 ```json
 {"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"0000000000000000000000000000000000000000000000000000000000000000","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
@@ -115,8 +134,11 @@ Successful response fields:
   digests, timestamps, tools, effects, state scope, and permitted/prohibited
   downstream claims. See `core/src/evidence_bundle/authority.rs` for the contract.
 
-The exported archive uses `bundle_version: "1.1.0"`. Its snapshots report
-`encryption_at_rest: false` with no algorithm and `model_snapshot.json: null`
+The exported archive uses `bundle_version: "1.1.0"` and `pack_version: "1.1.0"`.
+Packs written before the all-capabilities and line-citation change carry
+`pack_version: "1.0.0"` and are read as they were written; see
+`docs/adr/0014-all-capabilities-and-text-line-citations.md`.
+Its snapshots report `encryption_at_rest: false` with no algorithm and `model_snapshot.json: null`
 when the EvidenceOS run uses neither vault encryption nor model inference;
 `network_snapshot.adapter_endpoints` is empty in the same no-adapter case.
 The run manifest has an empty `model_calls` array. Build metadata identifies
@@ -130,8 +152,8 @@ status/error-code object. An export blocked by policy also rejects; there is no
 successful response until the kernel export outcome is `COMPLETED`.
 
 The UI checks required non-empty fields. The backend hashes the body exactly as
-received, including an empty body if invoked directly, and does not replace its
-bytes with fallback content. This archive export uses
+received and does not replace its bytes with fallback content. An empty body can
+be hashed but has no line to cite, so it cannot be exported. This archive export uses
 `CONTROLLED / LOCAL_ARTIFACT_EXPORT`; `CONTROL_SIMULATION` is reserved for
 actual control-simulation runs. The local export records no blocked-egress
 event or network measurement. Its required audit `vault_id` is a logical
