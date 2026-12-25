@@ -33,6 +33,7 @@ pub(crate) fn generate_evidenceos_bundle(
     // Resolve the cited lines before anything is written, so a range that does
     // not exist leaves no files behind.
     let citation_locator = citation_locator_for(&input)?;
+    let control_families = control_families_from(&input.control_families_csv)?;
     let network_policy = NetworkSnapshot::offline_policy();
     let artifact_id = format!("a_ui_{}", &artifact_sha[..8]);
     let manifest_inputs_fingerprint =
@@ -113,7 +114,6 @@ pub(crate) fn generate_evidenceos_bundle(
     }
 
     let tags = csv_to_vec(&input.artifact_tags_csv);
-    let control_families = csv_to_vec(&input.control_families_csv);
     // An empty list reaches the control library, which reads it as all six
     // capabilities. It is never narrowed to one control here.
     let enabled_capabilities = input.enabled_capabilities.clone();
@@ -140,11 +140,7 @@ pub(crate) fn generate_evidenceos_bundle(
                 input.artifact_title.clone()
             },
             tags: tags.clone(),
-            control_family_labels: if control_families.is_empty() {
-                vec!["Traceability".to_string()]
-            } else {
-                control_families
-            },
+            control_family_labels: control_families,
         }],
         narrative_claims: vec![NarrativeClaimInput {
             claim_id: "C0001".to_string(),
@@ -362,6 +358,20 @@ fn citation_locator_for(input: &EvidenceOsRunInput) -> Result<serde_json::Value,
         }
     };
     text_line_locator(&input.artifact_body, start_line, end_line).map_err(|e| e.to_string())
+}
+
+/// The control families named in the form. An empty field means Traceability. A
+/// field with something in it but no name, such as a lone comma, is refused: it
+/// is a slip, and a family nobody chose must not appear in the pack.
+fn control_families_from(csv: &str) -> Result<Vec<String>, String> {
+    let names = csv_to_vec(csv);
+    if !names.is_empty() {
+        return Ok(names);
+    }
+    if csv.trim().is_empty() {
+        return Ok(vec!["Traceability".to_string()]);
+    }
+    Err("control_families_csv holds no control family name".to_string())
 }
 
 fn verify_declared_input_hash(declared: Option<&str>, actual: &str) -> Result<(), String> {
@@ -1020,6 +1030,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_control_family_field_without_a_name_is_refused() {
+        for csv in [",", " , ,", ",,"] {
+            let mut input = default_form_input();
+            input.control_families_csv = csv.to_string();
+            let error = generate_evidenceos_bundle(input).unwrap_err();
+            assert!(error.contains("no control family name"), "{csv:?}: {error}");
+        }
+        for csv in ["", "  "] {
+            assert_eq!(control_families_from(csv).unwrap(), ["Traceability"]);
+        }
+        assert_eq!(
+            control_families_from("Traceability,, Auditability").unwrap(),
+            ["Auditability", "Traceability"]
+        );
+    }
+
     #[test]
     fn only_the_program_file_name_is_recorded() {
         let name = portable_executable_name(std::path::Path::new(

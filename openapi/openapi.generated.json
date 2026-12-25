@@ -248,7 +248,8 @@
             "type": "string"
           },
           "control_families_csv": {
-            "type": "string"
+            "type": "string",
+            "description": "Comma-separated names from the control library: AccessControl, Auditability, DataProtection, NetworkGovernance, ModelGovernance, Traceability. Another name is rejected. Empty means Traceability. A value with only commas in it is rejected."
           },
           "claim_text": {
             "type": "string"
