@@ -232,7 +232,7 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
             },
             {
                 "template_id": "narrative_md",
-                "template_version": "1.0.0",
+                "template_version": "1.1.0",
                 "output_paths": [narrative_path],
                 "render_engine": { "name": "core_template_renderer", "version": env!("CARGO_PKG_VERSION") }
             }
