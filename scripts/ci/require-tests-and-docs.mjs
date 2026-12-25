@@ -24,6 +24,13 @@ const defaultBaseRef = () => {
 const isProdCode = (file) =>
   /^(src|app|server|api)\//.test(file) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 const isTest = (file) => /^tests\//.test(file) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+// Rust test source is a .rs file in a tests/ directory. Snapshots, images, JSON and other
+// fixtures never count, and neither do TS tests: this repo's Rust is tested only from Rust.
+// Benches, examples and fuzz targets neither need tests nor give credit. build.rs, generated
+// .rs files and comment-only or formatting-only edits count as production changes.
+const isRustTestFile = (file) => /(^|\/)tests\/[^]+\.rs$/.test(file);
+const isRustProd = (file) =>
+  file.endsWith(".rs") && !isRustTestFile(file) && !/(^|\/)(benches|examples|fuzz)\//.test(file);
 const isDoc = (file) => /^docs\//.test(file) || /^openapi\//.test(file) || file === "README.md";
 const isApiSurface = (file) =>
   /^(src|app|server|api)\/.*(route|controller|handler|webhook|api|command)/.test(file);
@@ -31,10 +38,31 @@ const isArchChange = (file) =>
   /^src\/(auth|db|infra|queue|events|architecture)\//.test(file) || /^infra\//.test(file);
 const isAdr = (file) => /^docs\/adr\/\d{4}-.*\.md$/.test(file);
 
+// True when a cfg predicate holds only under test: `test`, or `all(...)` with such a member.
+// `any(...)`, `not(...)` and `feature = "..."` do not.
+function requiresTest(predicate) {
+  const t = predicate.match(/[A-Za-z_]\w*|"(?:\\.|[^"\\])*"|[(),=]/g) ?? [];
+  let i = 0;
+  const parse = () => {
+    const name = t[i++];
+    if (t[i] === "=") return ((i += 2), false);
+    if (t[i] !== "(") return name === "test";
+    i++;
+    const args = [];
+    while (i < t.length && t[i] !== ")") {
+      args.push(parse());
+      if (t[i] === ",") i++;
+    }
+    i++;
+    return name === "all" && args.some(Boolean);
+  };
+  return parse();
+}
+
 function* rustTestRanges(source) {
   // Skip Rust comments and literals when looking for attributes and item delimiters.
   const tokens =
-    /\/\*|\/\/[^\n]*|\b(?:br|cr|r)(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|[^\n])|[^'\\\n])'|#\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]|[{}()[\];]/gs;
+    /\/\*|\/\/[^\n]*|\b(?:br|cr|r)(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|[^\n])|[^'\\\n])'|#\[\s*(?:test|cfg\s*\(([^\]]*)\))\s*\]|[{}()[\];]/gs;
   const blockMarkers = /\/\*|\*\//g;
   let start;
   let depth = 0;
@@ -50,7 +78,8 @@ function* rustTestRanges(source) {
       }
       tokens.lastIndex = nesting === 0 ? blockMarkers.lastIndex : source.length;
     } else if (token.startsWith("#[")) {
-      start ??= match.index;
+      // Group 2 is the cfg predicate; a plain #[test] has none.
+      if (match[2] === undefined || requiresTest(match[2])) start ??= match.index;
     } else if (start !== undefined) {
       if ("{([".includes(token)) depth++;
       if ("})]".includes(token)) depth--;
@@ -91,21 +120,21 @@ function hasInlineRustUpdate(git, before, after, added) {
 }
 
 function rustChangesNeedTests(git, range) {
-  // Raw records include both blob IDs and the destination path for a rename.
+  // Raw records include both blob IDs and, for a rename or copy, both paths.
   const records = git("diff", "--raw", "--no-abbrev", "-z", "--find-renames", range).split("\0");
   let rustChanged = false;
   let testsChanged = false;
-  for (let i = 0; i < records.length - 1; ) {
+  for (let i = 0; i < records.length - 1;) {
     const [, , before, after, status] = records[i++].split(" ");
-    let file = records[i++];
-    if (/^[RC]/.test(status)) file = records[i++];
-    const isRust = file.endsWith(".rs");
-    rustChanged ||= isRust;
-    if (testsChanged || !/^[AMR]/.test(status) || before === after) continue;
+    const paths = [records[i++]];
+    if (/^[RC]/.test(status)) paths.push(records[i++]);
+    // Either side of a move can be production. Only the destination can give test credit.
+    rustChanged ||= paths.some(isRustProd);
+    const file = paths.at(-1);
+    if (testsChanged || !/^[AMRC]/.test(status) || before === after) continue;
     testsChanged =
-      isTest(file) ||
-      (isRust &&
-        (/(^|\/)tests\//.test(file) || hasInlineRustUpdate(git, before, after, status === "A")));
+      isRustTestFile(file) ||
+      (file.endsWith(".rs") && hasInlineRustUpdate(git, before, after, status === "A"));
   }
   return rustChanged && !testsChanged;
 }

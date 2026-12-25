@@ -60,7 +60,10 @@ test("a Rust production edit before existing inline tests requires a test update
 });
 
 test("a Rust production edit after an inline test module also requires a test update", () => {
-  assert.deepEqual(check({ ...audit, source: inlineTests, patch: "@@ -11 +11 @@\n" }), missingTests);
+  assert.deepEqual(
+    check({ ...audit, source: inlineTests, patch: "@@ -11 +11 @@\n" }),
+    missingTests,
+  );
 });
 
 test("a Rust production edit with a changed inline assertion passes", () => {
@@ -142,5 +145,103 @@ test("the existing JS and TS path rules still apply", () => {
       raw: `${productionRaw}:100644 000000 ${before} ${missing} D\0${deletedTest}\0`,
     }),
     [],
+  );
+});
+
+const mod = (path, status = "M", b = before, a = after) =>
+  `:100644 100644 ${b} ${a} ${status}\0${path}\0`;
+const del = (path) => `:100644 000000 ${before} ${missing} D\0${path}\0`;
+const move = (from, to, status = "R100", a = before) =>
+  `:100644 100644 ${before} ${a} ${status}\0${from}\0${to}\0`;
+const run = (...records) => check({ paths: [], raw: records.join("") });
+const withAudit = (...records) => run(mod(auditPath), ...records);
+
+test("a changed snapshot, image or JSON file does not satisfy the Rust rule", () => {
+  for (const path of ["tests/ui/home.png", "tests/data.json", "core/tests/fixtures/a.json"]) {
+    assert.deepEqual(withAudit(mod(path)), missingTests, path);
+  }
+});
+
+test("a changed Rust test file under any tests directory satisfies the Rust rule", () => {
+  for (const path of ["tests/top.rs", "core/tests/audit.rs", "src-tauri/tests/build.rs"]) {
+    assert.deepEqual(withAudit(mod(path)), [], path);
+  }
+});
+
+test("deleting or moving a Rust test file without edits demands nothing", () => {
+  assert.deepEqual(run(del("core/tests/old.rs")), []);
+  assert.deepEqual(run(move("core/tests/old.rs", "core/tests/new.rs")), []);
+});
+
+test("a moved Rust test file does not satisfy a real production change", () => {
+  assert.deepEqual(withAudit(move("core/tests/old.rs", "core/tests/new.rs")), missingTests);
+});
+
+test("production Rust moved to a non-Rust path still counts as a production change", () => {
+  const moved = move("core/src/audit/log.rs", "docs/log.txt");
+  assert.deepEqual(run(moved), missingTests);
+  assert.deepEqual(run(moved, mod("core/tests/audit.rs")), []);
+  assert.deepEqual(run(move("core/src/a.rs", "core/src/b.rs", "C100")), missingTests);
+});
+
+const cfgSource = (attr) =>
+  `fn production() {}\n${attr}\nmod tests {\n    fn t() { assert!(true); }\n}\n`;
+const inline = (attr, newline = "\n") =>
+  check({
+    ...audit,
+    source: cfgSource(attr).replaceAll("\n", newline),
+    patch: "@@ -4 +4 @@\n",
+  });
+
+test("cfg predicates that require test count as test code, nested ones too", () => {
+  for (const attr of [
+    "#[cfg(test)]",
+    '#[cfg(all(test, feature = "hooks"))]',
+    '#[cfg(all(feature = "a", all(unix, test)))]',
+    "#[ cfg ( all ( test , unix ) ) ]",
+  ]) {
+    assert.deepEqual(inline(attr), [], attr);
+  }
+});
+
+test("cfg predicates that do not require test, and cfg_attr, do not count", () => {
+  for (const attr of [
+    "#[cfg(any(test, unix))]",
+    "#[cfg(not(test))]",
+    '#[cfg(all(feature = "test", unix))]',
+    "#[cfg(all(not(test), unix))]",
+    "#[cfg(all())]",
+    "#[cfg_attr(test, derive(Debug))]",
+    "#[cfg(unix)]",
+  ]) {
+    assert.deepEqual(inline(attr), missingTests, attr);
+  }
+});
+
+test("a Rust file with CRLF line endings is scanned the same way", () => {
+  assert.deepEqual(inline("#[cfg(test)]", "\r\n"), []);
+  assert.deepEqual(inline("#[cfg(not(test))]", "\r\n"), missingTests);
+});
+
+test("benches, examples and fuzz targets neither need tests nor give credit", () => {
+  for (const path of ["core/benches/b.rs", "core/examples/e.rs", "fuzz/fuzz_targets/t.rs"]) {
+    assert.deepEqual(run(mod(path)), [], path);
+    assert.deepEqual(withAudit(mod(path)), missingTests, path);
+  }
+});
+
+test("build.rs and a file with an unusual name count as production", () => {
+  assert.deepEqual(run(mod("src-tauri/build.rs")), missingTests);
+  assert.deepEqual(run(mod("core/src/we ird\nname.rs")), missingTests);
+  assert.deepEqual(withAudit(mod("core/tests/we ird\nname.rs")), []);
+});
+
+test("a git failure fails the check instead of passing it", () => {
+  assert.throws(
+    () =>
+      policyFailures(base, () => {
+        throw new Error("git failed");
+      }),
+    /git failed/,
   );
 });
