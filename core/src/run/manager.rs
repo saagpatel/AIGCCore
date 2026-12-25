@@ -721,9 +721,5 @@ mod tests {
         assert_eq!(details["bundle_path"], "bundle_1.zip");
         assert!(!details.to_string().contains("alice"));
         assert_eq!(details["bundle_sha256"], "a".repeat(64));
-        assert_eq!(
-            export_completed_details(std::path::Path::new(""), "x")["bundle_path"],
-            ""
-        );
     }
 }

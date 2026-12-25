@@ -107,32 +107,14 @@ fallback text or bytes.
 Invalid requests include both a malformed digest and a well-formed digest for
 different payload bytes:
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "demo_sha256",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"demo_sha256","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"0000000000000000000000000000000000000000000000000000000000000000","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
 Both invocations reject with a command error. The first digest fails format

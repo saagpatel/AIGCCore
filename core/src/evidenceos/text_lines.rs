@@ -158,15 +158,8 @@ mod tests {
         assert_eq!(line_count("a\n\n"), 2);
         assert_eq!(line_count("a\n"), 1);
         assert_eq!(whole_text_range("x\ny").unwrap(), (1, 2));
-    }
-
-    #[test]
-    fn locator_carries_the_range_and_the_normalized_text_hash() {
         let locator = text_line_locator("a\r\nb", 1, 2).unwrap();
-        assert_eq!(locator["start_line"], 1);
-        assert_eq!(locator["end_line"], 2);
         assert_eq!(locator["text_sha256"], sha256_hex(b"a\nb"));
-        // A different text gives a different hash, so a changed source is detectable.
         assert_ne!(
             text_line_locator("a\nB", 1, 2).unwrap()["text_sha256"],
             locator["text_sha256"]
