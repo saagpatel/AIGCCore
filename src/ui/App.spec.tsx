@@ -127,19 +127,20 @@ describe("App", () => {
   });
 
   describe("capability choice on export", () => {
-    const sixControls = [
-      ["CTRL-AC-001", "Access Control", "AccessControl"],
-      ["CTRL-AU-001", "Auditability", "Auditability"],
-      ["CTRL-DP-001", "Data Protection", "DataProtection"],
-      ["CTRL-NW-001", "Network Governance", "NetworkGovernance"],
-      ["CTRL-MG-001", "Model Governance", "ModelGovernance"],
-      ["CTRL-CI-001", "Traceability", "Traceability"],
-      ["CTRL-CI-002", "Traceability", "Traceability"],
-    ].map(([control_id, capability, control_family]) => ({
-      control_id,
+    const names = [
+      "Access Control",
+      "Auditability",
+      "Data Protection",
+      "Network Governance",
+      "Model Governance",
+      "Traceability",
+      "Traceability",
+    ];
+    const sixControls = names.map((capability, index) => ({
+      control_id: `CTRL-${index}`,
       title: `${capability} control`,
       capability,
-      control_family,
+      control_family: capability.replace(" ", ""),
       description: "fixture",
     }));
 
@@ -159,7 +160,7 @@ describe("App", () => {
 
     it("sends all six capability names for ALL, never an empty list", async () => {
       render(<App />);
-      await screen.findByText("CTRL-AC-001");
+      await screen.findByText("CTRL-0");
       fireEvent.click(screen.getByRole("button", { name: "Generate EvidenceOS Bundle" }));
       await screen.findByText("Missing controls: CTRL-9");
 
@@ -179,7 +180,7 @@ describe("App", () => {
 
     it("sends only the chosen capability when one is selected", async () => {
       render(<App />);
-      await screen.findByText("CTRL-AC-001");
+      await screen.findByText("CTRL-0");
       fireEvent.change(screen.getByLabelText("Capability"), {
         target: { value: "Data Protection" },
       });

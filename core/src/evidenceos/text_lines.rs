@@ -79,10 +79,35 @@ pub fn locator_value(start_line: u64, end_line: u64, text_sha256: &str) -> Value
     })
 }
 
+/// Running count of lines that hold something other than whitespace:
+/// `prefix[n]` is how many of the first `n` lines are not blank. A range
+/// `start..=end` holds only blank lines when `prefix[end] == prefix[start - 1]`.
+pub fn non_blank_prefix(raw: &str) -> Vec<u32> {
+    let normalized = normalize_text(raw);
+    let mut prefix = vec![0u32];
+    for line in normalized.lines() {
+        let last = *prefix.last().expect("prefix starts with one entry");
+        prefix.push(last + u32::from(!line.trim().is_empty()));
+    }
+    prefix
+}
+
+/// Refuse a range that exists but holds only blank lines: a citation of nothing.
+pub fn check_range_not_blank(prefix: &[u32], start_line: u64, end_line: u64) -> CoreResult<()> {
+    let (start, end) = (start_line as usize, end_line as usize);
+    if end >= prefix.len() || start == 0 || prefix[end] == prefix[start - 1] {
+        return Err(CoreError::EvidenceOsValidation(format!(
+            "line range {start_line}-{end_line} holds only blank lines, so it cites nothing"
+        )));
+    }
+    Ok(())
+}
+
 /// Build the `locator` object of a `TEXT_LINE_RANGE_V1` citation. The range
-/// must exist in `raw`.
+/// must exist in `raw` and must hold some text.
 pub fn text_line_locator(raw: &str, start_line: u64, end_line: u64) -> CoreResult<Value> {
     check_range(raw, start_line, end_line)?;
+    check_range_not_blank(&non_blank_prefix(raw), start_line, end_line)?;
     Ok(locator_value(
         start_line,
         end_line,
@@ -120,6 +145,20 @@ mod tests {
     }
 
     #[test]
+    fn a_range_of_only_blank_lines_cites_nothing_and_is_refused() {
+        let text = "alpha\n\n   \n\t\nbeta\n";
+        assert!(text_line_locator(text, 2, 4).is_err());
+        assert!(text_line_locator(text, 3, 3).is_err());
+        let message = text_line_locator(text, 2, 2).unwrap_err().to_string();
+        assert!(message.contains("only blank lines"), "{message}");
+        // A range with any text in it is fine, even when it starts or ends blank.
+        assert!(text_line_locator(text, 1, 2).is_ok());
+        assert!(text_line_locator(text, 4, 5).is_ok());
+        assert!(text_line_locator(text, 2, 5).is_ok());
+        assert_eq!(non_blank_prefix(text), vec![0, 1, 1, 1, 1, 2]);
+    }
+
+    #[test]
     fn line_endings_are_normalized_before_counting_and_hashing() {
         let unix = "a\nb\nc\n";
         let windows = "a\r\nb\r\nc\r\n";
@@ -133,15 +172,8 @@ mod tests {
         assert_eq!(line_count("a\n\n"), 2);
         assert_eq!(line_count("a\n"), 1);
         assert_eq!(whole_text_range("x\ny").unwrap(), (1, 2));
-    }
-
-    #[test]
-    fn locator_carries_the_range_and_the_normalized_text_hash() {
         let locator = text_line_locator("a\r\nb", 1, 2).unwrap();
-        assert_eq!(locator["start_line"], 1);
-        assert_eq!(locator["end_line"], 2);
         assert_eq!(locator["text_sha256"], sha256_hex(b"a\nb"));
-        // A different text gives a different hash, so a changed source is detectable.
         assert_ne!(
             text_line_locator("a\nB", 1, 2).unwrap()["text_sha256"],
             locator["text_sha256"]

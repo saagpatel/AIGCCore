@@ -1101,7 +1101,10 @@ fn broken_text_line_citations<R: Read + Seek>(
     citations_map: &serde_json::Value,
 ) -> Vec<String> {
     use crate::determinism::run_id::sha256_hex;
-    use crate::evidenceos::text_lines::{line_count, normalized_text_sha256, TEXT_LINE_RANGE_V1};
+    use crate::evidenceos::text_lines::{
+        check_range_not_blank, line_count, non_blank_prefix, normalized_text_sha256,
+        TEXT_LINE_RANGE_V1,
+    };
 
     let claims: &[serde_json::Value] = citations_map
         .get("claims")
@@ -1204,6 +1207,7 @@ fn broken_text_line_citations<R: Read + Seek>(
     struct SourceText {
         lines: u64,
         normalized_sha256: String,
+        non_blank_prefix: Vec<u32>,
     }
     // Check each listed source once: it sits at the one path the lock addendum
     // gives, and its bytes match the manifest and the run manifest.
@@ -1228,6 +1232,7 @@ fn broken_text_line_citations<R: Read + Seek>(
             Ok(SourceText {
                 lines: line_count(&text),
                 normalized_sha256: normalized_text_sha256(&text),
+                non_blank_prefix: non_blank_prefix(&text),
             })
         })();
         loaded.insert(artifact_id.clone(), state);
@@ -1294,6 +1299,10 @@ fn broken_text_line_citations<R: Read + Seek>(
                 .unwrap_or("");
             if start < 1 || end < start || end > state.lines {
                 broken.push(format!("{label}: lines {start}-{end} do not exist"));
+            } else if check_range_not_blank(&state.non_blank_prefix, start, end).is_err() {
+                broken.push(format!(
+                    "{label}: lines {start}-{end} hold only blank lines"
+                ));
             } else if declared_hash != state.normalized_sha256 {
                 broken.push(format!("{label}: cited text does not match the source"));
             }
@@ -2839,6 +2848,42 @@ mod tests {
             "{broken:?}"
         );
         assert_eq!(broken.len(), 2);
+    }
+
+    #[test]
+    fn a_citation_of_only_blank_lines_fails_even_when_the_hashes_match() {
+        use crate::determinism::run_id::sha256_hex;
+        let text = "alpha\n\n  \nbeta";
+        let sha = sha256_hex(text.as_bytes());
+        let manifest = serde_json::json!({"sources": [{"artifact_id": "a_src_01", "file_name": "a.md",
+            "bundle_path": "inputs_snapshot/artifacts/a_src_01/bytes", "sha256": sha}]});
+        let run_manifest =
+            serde_json::json!({"inputs": [{"artifact_id": "a_src_01", "sha256": sha}]});
+        let map = serde_json::json!({"claims": [
+            {"claim_id": "C0001", "citations": [citation("a_src_01", text, 2, 3)]},
+            {"claim_id": "C0002", "citations": [citation("a_src_01", text, 3, 4)]},
+        ]});
+        let files = vec![
+            (
+                "exports/p/attachments/citations_map.json".to_string(),
+                map.to_string(),
+            ),
+            (
+                "exports/p/attachments/sources_manifest.json".to_string(),
+                manifest.to_string(),
+            ),
+            ("run_manifest.json".to_string(), run_manifest.to_string()),
+            (
+                "inputs_snapshot/artifacts/a_src_01/bytes".to_string(),
+                text.to_string(),
+            ),
+        ];
+        let broken = broken_for(&files, &map);
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert!(
+            broken[0].starts_with("C0001#0") && broken[0].contains("only blank lines"),
+            "{broken:?}"
+        );
     }
 
     #[test]
