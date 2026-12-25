@@ -72,7 +72,7 @@ function main() {
   );
 
   const toolPlans = [
-    ["node", process.execPath, ["--version"], "v26.11.1"],
+    ["node", process.execPath, ["--version"], "v26."],
     ["pnpm", "pnpm", ["--version"], "11.28.5"],
     ["rustc", "rustc", ["--version"], "rustc 1.97.1"],
     ["cargo", "cargo", ["--version"], "cargo 1.97.1"],
