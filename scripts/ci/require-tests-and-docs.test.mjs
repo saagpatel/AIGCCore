@@ -312,14 +312,21 @@ test("nothing in benches, examples or fuzz gives test credit", () => {
 test("real git: an unchanged copy of a test gives no credit, an edited copy does", () => {
   const dir = mkdtempSync(join(tmpdir(), "rule-"));
   const git = (...args) =>
-    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
-      encoding: "utf8",
-    });
+    execFileSync(
+      "git",
+      ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args],
+      {
+        encoding: "utf8",
+      },
+    );
   const write = (file, text) => {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), text);
   };
-  const testFile = Array.from({ length: 20 }, (_, n) => `#[test]\nfn t${n}() { assert_eq!(${n}, ${n}); }\n`).join("");
+  const testFile = Array.from(
+    { length: 20 },
+    (_, n) => `#[test]\nfn t${n}() { assert_eq!(${n}, ${n}); }\n`,
+  ).join("");
   try {
     git("init", "-q", "-b", "main");
     write("core/src/lib.rs", "pub fn a() -> i32 { 1 }\n");
