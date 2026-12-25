@@ -38,8 +38,6 @@ type EvidenceOsRunInput = {
   artifact_tags_csv: string;
   control_families_csv: string;
   claim_text: string;
-  citation_start_line?: number;
-  citation_end_line?: number;
 };
 
 const evidenceFieldLabels = {
