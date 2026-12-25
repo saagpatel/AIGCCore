@@ -345,24 +345,6 @@ test("real git: an unchanged copy of a test gives no credit, an edited copy does
     write("core/tests/two.rs", testFile.replace("assert_eq!(3, 3)", "assert_eq!(3, 4 - 1)"));
     git("commit", "-q", "-a", "-m", "edit the copy");
     assert.deepEqual(policyFailures("main", git), []);
-
-    git("switch", "-q", "-c", "blank", "main");
-    write("core/src/lib.rs", "pub fn a() -> i32 { 2 }\n");
-    write("core/tests/one.rs", `${testFile}\n\n`);
-    git("commit", "-q", "-a", "-m", "blank line");
-    assert.deepEqual(policyFailures("main", git), missingTests);
-
-    git("switch", "-q", "-c", "with-module", "main");
-    write("core/src/lib.rs", "mod old;\npub fn a() -> i32 { 1 }\n");
-    write("core/src/old.rs", "pub fn old() {}\n");
-    write("core/tests/old.rs", "#[test]\nfn old() {}\n");
-    git("add", ".");
-    git("commit", "-q", "-m", "add a module");
-    git("switch", "-q", "-c", "without-module");
-    write("core/src/lib.rs", "pub fn a() -> i32 { 1 }\n");
-    git("rm", "-q", "core/src/old.rs", "core/tests/old.rs");
-    git("commit", "-q", "-a", "-m", "remove the module");
-    assert.deepEqual(policyFailures("with-module", git), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -399,28 +381,136 @@ test("a blank line or a comment in a test file does not satisfy the Rust rule", 
   assert.deepEqual(check({ paths: [], raw: added, source: "// later\n\n" }), missingTests);
 });
 
-test("a module may go together with its test, and the line that named it", () => {
-  const module = del("core/src/old.rs");
-  const itsTest = del("core/tests/old.rs");
-  const with_ = (patch, ...records) => check({ paths: [], raw: records.join(""), patch });
-  const named = "@@ -3,2 +2,0 @@\n-pub mod old;\n-pub use old::{A, B};\n";
-  assert.deepEqual(run(module, itsTest), []);
-  assert.deepEqual(with_(named, module, itsTest, mod("core/src/lib.rs")), []);
-  // The tests can stand in the module itself.
-  assert.deepEqual(check({ paths: [], raw: module, source: inlineTests }), []);
-
-  assert.deepEqual(run(module), missingTests, "no test went with it");
-  assert.deepEqual(run(mod(auditPath), itsTest), missingTests, "no module went");
-  for (const other of [
-    "@@ -9 +8,0 @@\n-    if !allowed { return; }\n",
-    "@@ -3 +2,0 @@\n-pub mod old;\n--- x;\n",
-    "@@ -3 +3 @@\n-pub mod old;\n+pub mod new;\n",
-    "",
-  ]) {
-    const changed = with_(other, module, itsTest, mod("core/src/lib.rs"));
-    assert.deepEqual(changed, missingTests, other);
+/** What the rule says about going from the files in `from` to those in `to`, in a real repository. */
+function between(from, to) {
+  const dir = mkdtempSync(join(tmpdir(), "rule-"));
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args],
+      { encoding: "utf8" },
+    );
+  const commit = (files) => {
+    for (const [file, text] of Object.entries({ "note.txt": "x\n", ...files })) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    git("add", ".");
+    git("commit", "-q", "--allow-empty", "-m", "state");
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    commit(from);
+    git("switch", "-q", "-c", "change");
+    git("rm", "-q", "-r", ".");
+    commit(to);
+    return policyFailures("main", git);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  assert.deepEqual(run(module, itsTest, mod("core/src/new.rs", "A", missing)), missingTests);
+}
+
+const LIB = "core/src/lib.rs";
+const TESTS = "core/tests/one.rs";
+const oneTest = "#[test]\nfn one() { assert_eq!(one(), 1); }\n";
+
+test("comments and blank lines in every form are no test update", () => {
+  const from = { [LIB]: "fn a() -> i32 { 1 }\n", [TESTS]: oneTest };
+  const fixed = "fn a() -> i32 { 2 }\n";
+  for (const added of [
+    "\n\n",
+    "// a note\n",
+    "/* a note */\n",
+    "/* a note\n   #[test]\n   fn two() {}\n*/\n",
+    "/* outer /* inner */\n still a note */\n",
+  ]) {
+    assert.deepEqual(
+      between(from, { [LIB]: fixed, [TESTS]: oneTest + added }),
+      missingTests,
+      added,
+    );
+    const file = { [LIB]: fixed, [TESTS]: oneTest, "core/tests/new.rs": added };
+    assert.deepEqual(between(from, file), missingTests, `a new file with ${added}`);
+    const inside = (body, extra) => `${body}#[cfg(test)]\nmod tests {\n${extra}${oneTest}}\n`;
+    assert.deepEqual(
+      between({ [LIB]: inside(from[LIB], "") }, { [LIB]: inside(fixed, added) }),
+      missingTests,
+      `an inline module with ${added}`,
+    );
+  }
+  const text = `${oneTest}#[test]\nfn two() { assert_eq!(two(), "/* no comment"); }\n`;
+  assert.deepEqual(between(from, { [LIB]: fixed, [TESTS]: text }), []);
+});
+
+test("a revert and a removed function take their tests out with them", () => {
+  const lib = "fn a() -> i32 { 1 }\n";
+  const more = `${oneTest}#[test]\nfn two() { assert_eq!(b(), 2); }\n`;
+  assert.deepEqual(
+    between({ [LIB]: "fn a() -> i32 { 2 }\n", [TESTS]: more }, { [LIB]: lib, [TESTS]: oneTest }),
+    [],
+  );
+  assert.deepEqual(
+    between(
+      { [LIB]: `${lib}fn b() -> i32 { 2 }\n`, [TESTS]: more },
+      { [LIB]: lib, [TESTS]: oneTest },
+    ),
+    [],
+  );
+  // Taking out no more than a comment is no such thing.
+  assert.deepEqual(
+    between(
+      { [LIB]: "fn a() -> i32 { 2 }\n", [TESTS]: `${oneTest}/* a\n note */\n` },
+      { [LIB]: lib, [TESTS]: oneTest },
+    ),
+    missingTests,
+  );
+});
+
+test("a module may go together with its test and the lines that named it", () => {
+  const rest = "fn a() -> i32 { 1 }\nfn b(ok: bool) {\n    if !ok { return; }\n    work();\n}\n";
+  const old = { "core/src/old.rs": "pub struct A;\npub struct B;\n" };
+  const itsTest = { "core/tests/old_edges.rs": oneTest };
+  for (const naming of [
+    "",
+    "mod old;\n",
+    '#[cfg(feature = "old")]\npub mod old;\npub(crate) use old::{A, B};\n',
+    "mod old; // the old way\npub use old::{\n    A,\n    B,\n};\n\n",
+  ]) {
+    const from = { [LIB]: naming + rest, ...old, ...itsTest };
+    assert.deepEqual(between(from, { [LIB]: rest }), [], naming);
+    assert.deepEqual(between(from, { [LIB]: rest, ...itsTest }), missingTests, "its test stayed");
+    const weaker = rest.replace("    if !ok { return; }\n", "");
+    assert.deepEqual(between(from, { [LIB]: weaker }), missingTests, "a check went as well");
+    assert.deepEqual(between(from, { [LIB]: `fn c() {}\n${rest}` }), missingTests, "code came");
+  }
+  const from = {
+    [LIB]: `mod guard;\nmod old;\n${rest}`,
+    ...old,
+    "core/src/guard.rs": "fn g() {}\n",
+  };
+  const guardStays = { [LIB]: rest, "core/src/guard.rs": "fn g() {}\n" };
+  assert.deepEqual(
+    between({ ...from, ...itsTest }, guardStays),
+    missingTests,
+    "guard only unnamed",
+  );
+  assert.deepEqual(
+    between({ [LIB]: rest, ...old, "core/tests/other.rs": oneTest }, { [LIB]: rest }),
+    missingTests,
+    "the test of something else",
+  );
+  // An attribute alone is not a line that names a module.
+  assert.deepEqual(
+    between({ [LIB]: `#[cfg(unix)]\n${rest}`, ...old, ...itsTest }, { [LIB]: rest }),
+    missingTests,
+  );
+  // A folder goes with the test of the whole, and a file with the tests inside it.
+  const folder = { "core/src/old/mod.rs": "mod part;\n", "core/src/old/part.rs": "fn p() {}\n" };
+  assert.deepEqual(between({ [LIB]: rest, ...folder, ...itsTest }, { [LIB]: rest }), []);
+  assert.deepEqual(
+    between({ [LIB]: rest, "core/src/own.rs": `fn p() {}\n${oneTest}` }, { [LIB]: rest }),
+    [],
+  );
 });
 
 test("a push is compared with the commit before it", () => {

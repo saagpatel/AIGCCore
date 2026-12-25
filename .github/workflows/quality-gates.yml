@@ -81,11 +81,20 @@ jobs:
         run: pnpm test:unit:coverage
 
       - name: Diff coverage
+        env:
+          PUSHED_FROM: ${{ github.event.before }}
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/diff-cover.txt
           COMPARE_BRANCH=origin/main
           if ! git rev-parse --verify "$COMPARE_BRANCH" >/dev/null 2>&1; then
             COMPARE_BRANCH=origin/master
+          fi
+          # After a push, origin/main is the pushed commit itself.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            COMPARE_BRANCH=HEAD^
+            if git rev-parse --verify "$PUSHED_FROM^{commit}" >/dev/null 2>&1; then
+              COMPARE_BRANCH=$PUSHED_FROM
+            fi
           fi
           diff-cover coverage/lcov.info --compare-branch="$COMPARE_BRANCH" --fail-under=90
 

@@ -113,48 +113,114 @@ const patchBetween = (git, before, after) =>
     after,
   );
 
-// A blank line or a line that is only a comment tests nothing.
-const saysNothing = (line) => /^\s*(\/\/.*)?$/.test(line);
+const blank = (text) => text.replace(/[^\n]/g, " ");
 
-// True when a line that says something was added or changed inside one of the test ranges. In a
-// file under tests/ the whole file is such a range.
+// The source with its comments blanked out. Lines and places stay where they were.
+function withoutComments(source) {
+  const tokens =
+    /\/\*|\/\/[^\n]*|\b(?:br|cr|r)(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|[^\n])|[^'\\\n])'/gs;
+  const blockMarkers = /\/\*|\*\//g;
+  let code = "";
+  let at = 0;
+  let match;
+  while ((match = tokens.exec(source))) {
+    if (!match[0].startsWith("/")) continue;
+    let end = tokens.lastIndex;
+    if (match[0] === "/*") {
+      // Rust comments can stand inside each other.
+      blockMarkers.lastIndex = end;
+      let nesting = 1;
+      let marker;
+      while (nesting > 0 && (marker = blockMarkers.exec(source)))
+        nesting += marker[0] === "/*" ? 1 : -1;
+      end = nesting === 0 ? blockMarkers.lastIndex : source.length;
+    }
+    code += source.slice(at, match.index) + blank(source.slice(match.index, end));
+    at = end;
+    tokens.lastIndex = end;
+  }
+  return code + source.slice(at);
+}
+
+/** The first line, counted from 0, and the number of lines of each hunk, before and after. */
+function hunksOf(patch) {
+  const heads = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
+  return [...patch.matchAll(heads)].map(([, from, gone = "1", to, came = "1"]) => ({
+    removed: [Number(from) - 1, Number(gone)],
+    added: [Number(to) - 1, Number(came)],
+  }));
+}
+
+// A blank line or a comment tests nothing, so neither counts as a test update. In a file under
+// tests/ a removed line counts as well: a revert takes the test out together with the fix.
 function hasTestUpdate(git, before, after, added, wholeFile) {
   const source = git("cat-file", "blob", after);
-  const tests = wholeFile ? [[0, source.length]] : [...rustTestRanges(source)];
-  const lines = source.split("\n");
-  if (added) return tests.length > 0 && !lines.every(saysNothing);
-  if (tests.length === 0) return false;
+  const code = withoutComments(source);
+  if (wholeFile) {
+    if (added) return code.trim() !== "";
+    const old = withoutComments(git("cat-file", "blob", before)).split("\n");
+    const now = code.split("\n");
+    const says = (lines, [at, count]) =>
+      count > 0 && lines.slice(at, at + count).some((line) => line.trim() !== "");
+    return hunksOf(patchBetween(git, before, after)).some(
+      (hunk) => says(old, hunk.removed) || says(now, hunk.added),
+    );
+  }
+  const tests = [...rustTestRanges(source)];
+  if (tests.length === 0 || added) return tests.length > 0;
 
-  const patch = patchBetween(git, before, after);
+  const lines = code.split("\n");
   const lineStarts = [0, ...Array.from(source.matchAll(/\n/g), ({ index }) => index + 1)];
-  const hunks = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
-  for (const [, line, count = "1"] of patch.matchAll(hunks)) {
-    // A zero-length HEAD range only removes lines.
-    if (count === "0") continue;
-    for (let at = Number(line) - 1; at < Number(line) - 1 + Number(count); at++) {
+  // A hunk that only removes lines says nothing about an inline test.
+  for (const { added: hunk } of hunksOf(patchBetween(git, before, after))) {
+    for (let at = hunk[0]; at < hunk[0] + hunk[1]; at++) {
       const start = lineStarts[at];
       const end = lineStarts[at + 1] ?? source.length;
-      if (saysNothing(lines[at])) continue;
-      if (tests.some(([testStart, testEnd]) => start < testEnd && end > testStart)) return true;
+      if (lines[at]?.trim() && tests.some(([from, to]) => start < to && end > from)) return true;
     }
   }
   return false;
 }
 
-// True when the edit does no more than take out lines that name a module, as in `mod old;` or
-// `pub use old::Thing;`. Any other removed line may be a check that somebody relies on.
-function onlyDropsModuleLines(git, before, after) {
-  const patch = patchBetween(git, before, after);
-  const changed = patch
-    .slice(patch.search(/^@@ /m))
-    .split("\n")
-    .filter((line) => /^[-+]/.test(line));
-  const names = /^\s*(pub(\([^)]*\))?\s+)?(mod\s+\w+|use\s[^;]*);\s*$/;
+// True when the edit does no more than take out what names a module, as in `mod old;` or
+// `pub use old::{A, B};`. Any other removed line may be a check that somebody relies on. The names
+// of the modules go into `dropped`.
+function onlyDropsModuleLines(git, before, after, dropped) {
+  const old = withoutComments(git("cat-file", "blob", before)).split("\n");
+  const hunks = hunksOf(patchBetween(git, before, after));
   return (
-    changed.length > 0 &&
-    changed.every(
-      (line) => line[0] === "-" && (saysNothing(line.slice(1)) || names.test(line.slice(1))),
-    )
+    hunks.length > 0 &&
+    hunks.every(({ removed: [at, count], added: [, came] }) => {
+      if (came > 0) return false;
+      const gone = old.slice(at, at + count).join("\n");
+      const names = /(?:\bpub(?:\([^)]*\))?\s+)?\b(?:mod\s+\w+|use\s[^;]*);/g;
+      const rest = gone.replace(names, "");
+      for (const [, name] of gone.matchAll(/\bmod\s+(\w+)\s*;/g)) dropped.push(name);
+      // An attribute goes with the line below it, never alone.
+      return (
+        gone.trim() === "" || (rest !== gone && rest.replace(/#\[[^\]]*\]/g, "").trim() === "")
+      );
+    })
+  );
+}
+
+// The path a Rust file has as a module: core/src/old.rs and core/src/old/mod.rs are core/src/old.
+const moduleOf = (file) => file.replace(/(\/mod)?\.rs$/, "");
+
+/** True when each removed module held its own tests or a removed test file has its name in it. */
+function testsWentToo(git, modules, testFiles) {
+  const paths = modules.map(({ file }) => moduleOf(file));
+  const named = (path) => {
+    const name = path.split("/").at(-1);
+    return testFiles.some((test) =>
+      new RegExp(`(^|[/_])${name}([/_]|$)`).test(moduleOf(test).replace(/^.*?(^|\/)tests\//, "")),
+    );
+  };
+  return modules.every(
+    ({ file, before }) =>
+      !rustTestRanges(git("cat-file", "blob", before)).next().done ||
+      // A part of a removed module is covered by the tests of the whole.
+      paths.some((path) => (path === moduleOf(file) || file.startsWith(`${path}/`)) && named(path)),
   );
 }
 
@@ -166,8 +232,9 @@ function rustChangesNeedTests(git, range) {
   let rustChanged = false;
   let testsChanged = false;
   // A module that goes together with its tests leaves nothing to test.
-  let modulesGone = false;
-  let testsGone = false;
+  const modulesGone = [];
+  const testsGone = [];
+  const dropped = [];
   let onlyRemoved = true;
   for (let i = 0; i < records.length - 1; ) {
     const [, , before, after, status] = records[i++].split(" ");
@@ -178,18 +245,20 @@ function rustChangesNeedTests(git, range) {
     const isProd = isRustProd(file) || (status.startsWith("R") && isRustProd(from));
     rustChanged ||= isProd;
     if (status === "D") {
-      modulesGone ||= isProd;
-      testsGone ||=
-        isRustTestFile(file) ||
-        (isProd && !rustTestRanges(git("cat-file", "blob", before)).next().done);
+      if (isProd) modulesGone.push({ file, before });
+      else if (isRustTestFile(file)) testsGone.push(file);
     } else if (isProd) {
-      onlyRemoved &&= status === "M" && onlyDropsModuleLines(git, before, after);
+      onlyRemoved &&= status === "M" && onlyDropsModuleLines(git, before, after, dropped);
     }
     if (testsChanged || !/^[AMRC]/.test(status) || before === after) continue;
     testsChanged =
       isRust(file) && hasTestUpdate(git, before, after, status === "A", isRustTestFile(file));
   }
-  return rustChanged && !testsChanged && !(modulesGone && testsGone && onlyRemoved);
+  if (!rustChanged || testsChanged) return false;
+  // A module that is only no longer named, with its file still there, is not removed.
+  const gone = modulesGone.map(({ file }) => moduleOf(file).split("/").at(-1));
+  const removal = modulesGone.length > 0 && onlyRemoved && dropped.every((n) => gone.includes(n));
+  return !(removal && testsWentToo(git, modulesGone, testsGone));
 }
 
 export function policyFailures(baseRef, git = runGit) {
