@@ -3,15 +3,9 @@ import path from "node:path";
 
 const repo = process.cwd();
 const coreSrc = path.join(repo, "core", "src");
-const allowFile = path.join(coreSrc, "policy", "egress.rs");
+const allowFile = path.join(coreSrc, "policy", "no-such.rs");
 
-const forbiddenPatterns = [
-  "reqwest::",
-  "ureq::",
-  "surf::",
-  "hyper::Client",
-  "std::net::TcpStream"
-];
+const forbiddenPatterns = ["reqwest::", "ureq::", "surf::", "hyper::Client", "std::net::TcpStream"];
 
 function walk(dir, out = []) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -49,4 +43,3 @@ if (violations.length > 0) {
 }
 
 console.log("EGRESS_ENFORCEMENT PASS");
-
