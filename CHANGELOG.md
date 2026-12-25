@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Evidence binder: `generate_evidence_binder` exports up to 12 text or Markdown files and the claims that cite their lines. Claims with no citation are listed apart as unsupported. The validator checks each line citation against the carried file (ADR 0015).
+- Evidence binder: `generate_evidence_binder` exports up to 12 text or Markdown files and the claims that cite their lines, with a one-page `binder.html`. Claims with no citation are listed apart as unsupported. The validator checks each line citation against the carried file (ADR 0015).
 
 ### Fixed
 

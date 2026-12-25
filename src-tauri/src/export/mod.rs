@@ -7,6 +7,7 @@ use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, Ar
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::binder::{plan_binder, BinderPlan};
+use aigc_core::evidenceos::binder_html::{render_binder_html, BinderView};
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
 use aigc_core::evidenceos::text_lines::{text_line_locator, whole_text_range, TEXT_LINE_RANGE_V1};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
@@ -112,7 +113,7 @@ pub(crate) fn generate_evidenceos_bundle(
 }
 
 /// Export several source files and the claims that cite them as one bundle
-/// as one bundle.
+/// with a clickable `binder.html`.
 pub(crate) fn generate_evidence_binder(
     input: EvidenceBinderInput,
 ) -> Result<EvidenceOsRunResult, String> {
@@ -288,6 +289,19 @@ fn export_spec(
             json_canonical::to_canonical_bytes(&plan.unsupported_claims_json(&pack_id, &run_id))
                 .map_err(|e| e.to_string())?,
             "application/json".to_string(),
+        ));
+        attachment_files.push((
+            format!("{attachments_prefix}binder.html"),
+            render_binder_html(&BinderView {
+                title: "Evidence binder",
+                pack_version: &pack_version,
+                run_id: &run_id,
+                sources: &plan.sources,
+                supported: &plan.supported,
+                unsupported: &plan.unsupported,
+            })
+            .into_bytes(),
+            "text/html".to_string(),
         ));
     }
     extra_files.extend(attachment_files.iter().cloned());
@@ -1301,6 +1315,12 @@ mod tests {
             .collect();
         assert_eq!(listed, ["Nothing backs this one", "Nor this one"]);
 
+        let page = read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/binder.html",
+        );
+        assert!(page.contains("Claims with no support (2)"));
+        assert!(page.contains("Nothing backs this one"));
         fs::remove_file(&result.bundle_path).unwrap();
     }
 

@@ -165,7 +165,7 @@
     "/commands/generate_evidence_binder": {
       "post": {
         "summary": "Generate an evidence binder bundle",
-        "description": "Exports up to 12 text or Markdown files and the claims that cite their lines. The bundle carries the raw bytes of every file (export_profile.inputs is INCLUDE_INPUT_BYTES). Claims with no citation are listed in unsupported_claims.json and are never strict claims.",
+        "description": "Exports up to 12 text or Markdown files and the claims that cite their lines. The bundle carries the raw bytes of every file (export_profile.inputs is INCLUDE_INPUT_BYTES) and a one-page binder.html. Claims with no citation are listed in unsupported_claims.json and are never strict claims.",
         "responses": {
           "200": {
             "description": "Successful local IPC result",

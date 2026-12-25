@@ -214,7 +214,7 @@ not claim a frontend-to-dependency `FULL_PATH` result.
 ## Command: `generate_evidence_binder`
 
 Purpose: export several text or Markdown files and the claims that cite their
-lines as one bundle. Implementation:
+lines as one bundle with a clickable page. Implementation:
 `commands/evidenceos.rs` delegates to `export/mod.rs`, which shares its pipeline
 with `generate_evidenceos_bundle`.
 
@@ -258,7 +258,10 @@ The bundle differs from the single-text export in these ways:
 - Claims with at least one citation are the strict claims (`C0001`, ...) in
   `citations_map.json` and the narrative. Claims with none are listed in
   `exports/evidenceos/attachments/unsupported_claims.json` (`U0001`, ...) and
-  are never exported as strict claims.
+  on the page, and are never exported as strict claims.
+- `exports/evidenceos/attachments/binder.html` is one page with no script and
+  no network loads. Choosing a claim jumps to the first cited line, and the
+  cited lines are highlighted in browsers that support `:has()`.
 - The bundle validator re-reads every carried file. Each must be listed in the
   manifest and the run manifest at its own `inputs_snapshot/artifacts/` path
   and match both hashes. A text line citation fails if its file is missing or
