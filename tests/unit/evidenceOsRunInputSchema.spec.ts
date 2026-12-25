@@ -37,6 +37,7 @@ describe("EvidenceOsRunInput citation range", () => {
 
   it("refuses a bound below 1", () => {
     expect(validate({ ...base, citation_start_line: 0, citation_end_line: 1 })).toBe(false);
+    expect(validate({ ...base, citation_start_line: 1, citation_end_line: 0 })).toBe(false);
   });
 
   // The command refuses the same values when it reads its JSON input.
