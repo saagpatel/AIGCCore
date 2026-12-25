@@ -101,7 +101,7 @@ describe("App", () => {
     await screen.findByText("CTRL-1");
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(["Phase 2 Hard Guarantees", "Phase 3 EvidenceOS Pack"]);
+    ).toEqual(["Phase 2 Hard Guarantees", "Phase 3 EvidenceOS Pack", "Evidence binder"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Generate EvidenceOS Bundle" }));
     await waitFor(() => {
@@ -188,6 +188,45 @@ describe("App", () => {
 
       expect(exportInput().enabled_capabilities).toEqual(["Data Protection"]);
     });
+  });
+
+  it("lets only one export run at a time across the pack and the binder", async () => {
+    let finish: (value: unknown) => void = () => {};
+    const defaultInvoke = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, ...args: unknown[]) =>
+      command === "generate_evidence_binder"
+        ? new Promise((resolve) => (finish = resolve))
+        : defaultInvoke(command, ...args),
+    );
+    render(<App />);
+    await screen.findByText("CTRL-1");
+    const bytes = new TextEncoder().encode("one line");
+    const file = new File([bytes as BlobPart], "a.md", { type: "text/plain" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => bytes.buffer });
+    fireEvent.change(screen.getByLabelText("Files"), { target: { files: [file] } });
+    await screen.findByText(/1 of 12/);
+    fireEvent.change(screen.getByLabelText("Claim 1"), { target: { value: "A claim" } });
+    fireEvent.click(screen.getByRole("button", { name: "Generate binder bundle" }));
+
+    const packButton = await screen.findByRole("button", {
+      name: /^Generat(e|ing) EvidenceOS Bundle/,
+    });
+    await waitFor(() => expect((packButton as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.getByText(/Another local export is in progress/)).toBeTruthy();
+    fireEvent.click(packButton);
+    expect(
+      invokeMock.mock.calls.some(([command]) => command === "generate_evidenceos_bundle"),
+    ).toBe(false);
+
+    finish({
+      status: "COMPLETED",
+      bundle_path: "/tmp/binder.zip",
+      bundle_sha256: "abc",
+      missing_control_ids: [],
+      evidence_authority: localExportAuthority,
+    });
+    await screen.findByText("Bundle path: /tmp/binder.zip");
+    await waitFor(() => expect((packButton as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("blocks exports until runtime readiness is known", async () => {

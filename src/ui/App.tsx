@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { StatusBadge } from "./StatusBadge";
+import { BinderPanel } from "./BinderPanel";
 import { EvidenceAuthorityNotice } from "./packs/EvidenceAuthorityNotice";
 import type { EvidenceAuthorityManifest, EvidenceExportStatus } from "./packs/types";
 
@@ -195,6 +196,17 @@ export function App() {
   ) => {
     setValue(value);
     setEvidenceInvalidFields((current) => current.filter((candidate) => candidate !== field));
+  };
+
+  // The binder export shares this lock, so two exports never run at once.
+  const beginExport = () => {
+    if (operationLockRef.current) return null;
+    operationLockRef.current = true;
+    setRunning(true);
+    return () => {
+      setRunning(false);
+      operationLockRef.current = false;
+    };
   };
 
   const onRunEvidenceOs = async () => {
@@ -442,6 +454,12 @@ export function App() {
             </div>
           )}
         </section>
+
+        <BinderPanel
+          capabilityNames={capabilities.filter((capability) => capability !== "ALL")}
+          unavailable={writeUnavailable?.message ?? null}
+          beginExport={beginExport}
+        />
       </main>
     </div>
   );
