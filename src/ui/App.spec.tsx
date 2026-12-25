@@ -99,10 +99,9 @@ describe("App", () => {
 
     await screen.findByRole("heading", { level: 1, name: "AIGC Core" });
     await screen.findByText("CTRL-1");
-    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
-      "Phase 2 Hard Guarantees",
-      "Phase 3 EvidenceOS Pack",
-    ]);
+    expect(
+      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
+    ).toEqual(["Phase 2 Hard Guarantees", "Phase 3 EvidenceOS Pack"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Generate EvidenceOS Bundle" }));
     await waitFor(() => {
@@ -116,13 +115,80 @@ describe("App", () => {
       ([command]) => command === "generate_evidenceos_bundle",
     );
     expect(exportCall?.[1]).toMatchObject({
-      input: { artifact_sha256: "40b42acfb2d022e6e11ed46ddb9f3dcf4c3b3669bd7ac9520a15da393ff0d2f0" },
+      input: {
+        artifact_sha256: "40b42acfb2d022e6e11ed46ddb9f3dcf4c3b3669bd7ac9520a15da393ff0d2f0",
+      },
     });
     expect(screen.getByText("Missing controls: CTRL-9").closest("[role='status']")).toBeTruthy();
     await screen.findByText("CONTROLLED / LOCAL_ARTIFACT_EXPORT");
     await screen.findByText(
       "Must not satisfy: LIVE_EXECUTION, PRODUCTION_AUTHORITY, EXTERNAL_MUTATION",
     );
+  });
+
+  describe("capability choice on export", () => {
+    const names = [
+      "Access Control",
+      "Auditability",
+      "Data Protection",
+      "Network Governance",
+      "Model Governance",
+      "Traceability",
+      "Traceability",
+    ];
+    const sixControls = names.map((capability, index) => ({
+      control_id: `CTRL-${index}`,
+      title: `${capability} control`,
+      capability,
+      control_family: capability.replace(" ", ""),
+      description: "fixture",
+    }));
+
+    const exportInput = () => {
+      const call = invokeMock.mock.calls.find(
+        ([command]) => command === "generate_evidenceos_bundle",
+      );
+      return (call?.[1] as { input: { enabled_capabilities: string[] } }).input;
+    };
+
+    beforeEach(() => {
+      const defaultInvoke = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (command: string, ...args: unknown[]) =>
+        command === "list_control_library" ? sixControls : defaultInvoke(command, ...args),
+      );
+    });
+
+    it("sends all six capability names for ALL, never an empty list", async () => {
+      render(<App />);
+      await screen.findByText("CTRL-0");
+      fireEvent.click(screen.getByRole("button", { name: "Generate EvidenceOS Bundle" }));
+      await screen.findByText("Missing controls: CTRL-9");
+
+      const sent = exportInput().enabled_capabilities;
+      expect(sent).toHaveLength(6);
+      expect([...sent].sort()).toEqual(
+        [
+          "Access Control",
+          "Auditability",
+          "Data Protection",
+          "Model Governance",
+          "Network Governance",
+          "Traceability",
+        ].sort(),
+      );
+    });
+
+    it("sends only the chosen capability when one is selected", async () => {
+      render(<App />);
+      await screen.findByText("CTRL-0");
+      fireEvent.change(screen.getByLabelText("Capability"), {
+        target: { value: "Data Protection" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Generate EvidenceOS Bundle" }));
+      await screen.findByText("Missing controls: CTRL-9");
+
+      expect(exportInput().enabled_capabilities).toEqual(["Data Protection"]);
+    });
   });
 
   it("blocks exports until runtime readiness is known", async () => {
@@ -272,7 +338,11 @@ describe("App", () => {
     invokeMock.mockImplementation(async (command: string, ...args: unknown[]) => {
       const result = await defaultInvoke(command, ...args);
       if (command === "generate_evidenceos_bundle") {
-        return { ...(result as Record<string, unknown>), encryption_at_rest: true, model_used: true };
+        return {
+          ...(result as Record<string, unknown>),
+          encryption_at_rest: true,
+          model_used: true,
+        };
       }
       return result;
     });

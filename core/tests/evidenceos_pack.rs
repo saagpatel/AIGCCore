@@ -8,6 +8,7 @@ use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
+use aigc_core::evidenceos::text_lines::{text_line_locator, TEXT_LINE_RANGE_V1};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
 use aigc_core::policy::types::{InputExportProfile, NetworkMode, PolicyMode, ProofLevel};
@@ -60,6 +61,23 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
     let hash_1 = EvidenceBundleBuilder::build_zip(&bundle_root_1, &zip_1).unwrap();
     let hash_2 = EvidenceBundleBuilder::build_zip(&bundle_root_2, &zip_2).unwrap();
     assert_eq!(hash_1, hash_2);
+
+    // The validator does not check the pack version or the locator, so check them here.
+    let citations_map: serde_json::Value = serde_json::from_slice(
+        &fs::read(bundle_root_1.join("exports/evidenceos/attachments/citations_map.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(citations_map["pack_version"], "1.1.0");
+    let citation = &citations_map["claims"][0]["citations"][0];
+    assert_eq!(citation["locator_type"], "TEXT_LINE_RANGE_V1");
+    assert_eq!(
+        citation["locator"],
+        json!({
+            "start_line": 1,
+            "end_line": 1,
+            "text_sha256": sha256_hex(b"evidence-input-bytes")
+        })
+    );
 
     let validator = BundleValidator::new_v3();
     let summary = validator.validate_zip(&zip_1, PolicyMode::STRICT).unwrap();
@@ -353,7 +371,7 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
     let run_id = format!("r_{}", &run_fingerprint[..32]);
     let vault_id = "v_0001".to_string();
     let pack_id = "evidenceos".to_string();
-    let pack_version = "1.0.0".to_string();
+    let pack_version = "1.1.0".to_string();
 
     let evidence_req = EvidenceOsRequest {
         determinism_enabled: true,
@@ -379,13 +397,13 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
                 .to_string(),
             citations: vec![CitationInput {
                 artifact_id: artifact_id.clone(),
-                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
-                locator: json!({
-                    "page_index": 0,
-                    "start_char": 0,
-                    "end_char": 30,
-                    "text_sha256": input_sha
-                }),
+                locator_type: TEXT_LINE_RANGE_V1.to_string(),
+                locator: text_line_locator(
+                    std::str::from_utf8(input_bytes).expect("input is text"),
+                    1,
+                    1,
+                )
+                .expect("input has one line"),
             }],
         }],
     };

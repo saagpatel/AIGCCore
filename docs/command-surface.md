@@ -84,7 +84,8 @@ Request:
 ```
 
 `enabled_capabilities` lists the capability names to map. An empty list means
-all six capabilities, not one. A name that is not in the control library is rejected, also beside valid names.
+all six capabilities, not one. The desktop form sends all six names when "ALL"
+is chosen. A name that is not in the control library is rejected, also beside valid names.
 
 The claim is cited as `TEXT_LINE_RANGE_V1`: `start_line` and `end_line`
 (1-based, inclusive) plus `text_sha256`, the SHA-256 of the normalized text.

@@ -2,10 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { StatusBadge } from "./StatusBadge";
 import { EvidenceAuthorityNotice } from "./packs/EvidenceAuthorityNotice";
-import type {
-  EvidenceAuthorityManifest,
-  EvidenceExportStatus,
-} from "./packs/types";
+import type { EvidenceAuthorityManifest, EvidenceExportStatus } from "./packs/types";
 
 type NetworkSnapshot = {
   network_mode: "OFFLINE" | "ONLINE_ALLOWLISTED";
@@ -55,16 +52,23 @@ type EvidenceFieldId = keyof typeof evidenceFieldLabels;
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const ownedBytes = bytes.slice();
-  const digest = await globalThis.crypto.subtle.digest(
-    "SHA-256",
-    ownedBytes.buffer as ArrayBuffer,
-  );
-  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", ownedBytes.buffer as ArrayBuffer);
+  const hash = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
   if (!/^[0-9a-f]{64}$/.test(hash)) {
     throw new Error("Could not compute a valid SHA-256 for the artifact text.");
   }
   return hash;
+}
+
+/**
+ * "ALL" sends every capability name from the control library, so the request
+ * says what it covers instead of relying on an empty list.
+ */
+function capabilitiesForExport(selected: string, available: string[]): string[] {
+  if (selected !== "ALL") return [selected];
+  return available.filter((capability) => capability !== "ALL");
 }
 
 export function App() {
@@ -101,9 +105,7 @@ export function App() {
       <span>
         <strong>{`${snap.network_mode} (${snap.proof_level})`}</strong>
         {snap.proof_source === "POLICY_DECLARATION" && (
-          <span className="status-source">
-            Declared by enforced policy; not runtime measured.
-          </span>
+          <span className="status-source">Declared by enforced policy; not runtime measured.</span>
         )}
       </span>
     );
@@ -213,7 +215,7 @@ export function App() {
     setRunError(null);
     try {
       const payload: EvidenceOsRunInput = {
-        enabled_capabilities: selectedCapability === "ALL" ? [] : [selectedCapability],
+        enabled_capabilities: capabilitiesForExport(selectedCapability, capabilities),
         artifact_title: artifactTitle,
         artifact_body: artifactBody,
         artifact_sha256: await sha256Hex(new TextEncoder().encode(artifactBody)),
@@ -413,14 +415,16 @@ export function App() {
               <p>Bundle path: {runResult.bundle_path}</p>
               <p>Bundle SHA-256: {runResult.bundle_sha256}</p>
               <p>
-                Encryption at rest: {runResult.encryption_at_rest == null
+                Encryption at rest:{" "}
+                {runResult.encryption_at_rest == null
                   ? "Unknown"
                   : runResult.encryption_at_rest
                     ? "Used"
                     : "Not used"}
               </p>
               <p>
-                Model or adapter: {runResult.model_used == null
+                Model or adapter:{" "}
+                {runResult.model_used == null
                   ? "Unknown"
                   : runResult.model_used
                     ? "Used"
@@ -436,7 +440,6 @@ export function App() {
             </div>
           )}
         </section>
-
       </main>
     </div>
   );
