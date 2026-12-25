@@ -318,6 +318,10 @@
           "claim_text": "The controlled bundle path was exercised.",
           "citation_start_line": 1,
           "citation_end_line": 1
+        },
+        "dependentRequired": {
+          "citation_start_line": ["citation_end_line"],
+          "citation_end_line": ["citation_start_line"]
         }
       },
       "TruthfulPolicySnapshot": {
