@@ -10,3 +10,7 @@ pub mod storage;
 pub mod validator;
 
 pub mod error;
+
+pub fn planted_lint(x: u8) -> u8 {
+    return x;
+}
