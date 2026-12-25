@@ -154,16 +154,15 @@ impl BundleValidator {
         validate_archive_limits(archive_bytes, &entry_limits)?;
         verify_actual_decompressed_sizes(&mut zip)?;
 
-        // Build entry set for existence checks.
-        let mut paths: BTreeSet<String> = BTreeSet::new();
-        for i in 0..zip.len() {
-            let f = zip.by_index(i).map_err(|e| CoreError::Zip(e.to_string()))?;
-            paths.insert(
-                f.name()
-                    .map_err(|e| CoreError::Zip(e.to_string()))?
-                    .into_owned(),
-            );
+        if zip.has_duplicate_names() {
+            return Err(CoreError::Zip(
+                "DUPLICATE_ENTRY_NAME: two entries have the same name".to_string(),
+            ));
         }
+        validate_entry_names(&entry_limits)?;
+
+        // The names are unique, so the set for existence checks holds every entry.
+        let paths: BTreeSet<String> = entry_limits.into_iter().map(|(name, _, _)| name).collect();
 
         let legacy_bundle = match read_zip_entry_json(&mut zip, "BUNDLE_INFO.json") {
             Ok(info) => info
@@ -293,6 +292,31 @@ fn validate_archive_limits(archive_bytes: u64, entries: &[(String, u64, u64)]) -
             return Err(CoreError::Zip(format!(
                 "COMPRESSION_RATIO_LIMIT: {name} exceeds {MAX_COMPRESSION_RATIO}:1"
             )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse names that another reader could place somewhere else than this validator looks, and
+/// names that are the same once decoded.
+fn validate_entry_names(entries: &[(String, u64, u64)]) -> CoreResult<()> {
+    let mut seen = BTreeSet::new();
+    for (name, size, _) in entries {
+        let path = name.strip_suffix('/').unwrap_or(name);
+        let has_drive = path.as_bytes().get(1) == Some(&b':');
+        if has_drive
+            || name.contains(['\\', '\0'])
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(CoreError::Zip(format!("UNSAFE_ENTRY_NAME: {name:?}")));
+        }
+        if name.ends_with('/') && *size > 0 {
+            return Err(CoreError::Zip(format!(
+                "UNSAFE_ENTRY_NAME: folder {name:?} holds data"
+            )));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(CoreError::Zip(format!("DUPLICATE_ENTRY_NAME: {name:?}")));
         }
     }
     Ok(())
@@ -791,7 +815,7 @@ fn check_artifact_hashes<R: Read + Seek>(
     };
 
     // Verify each path present and hash matches when path is non-empty.
-    for (artifact_id, p, sha, bytes_expected) in &rows {
+    for (_, p, sha, bytes_expected) in &rows {
         if p.is_empty() {
             continue;
         }
@@ -825,54 +849,115 @@ fn check_artifact_hashes<R: Read + Seek>(
                 format!("sha256 mismatch for {}", p),
             );
         }
-
-        // If INCLUDE_INPUT_BYTES, enforce presence of inputs_snapshot/artifacts/<artifact_id>/bytes for input artifacts.
-        if profile == "INCLUDE_INPUT_BYTES" && !artifact_id.starts_with("o:") {
-            let in_path = format!("inputs_snapshot/artifacts/{}/bytes", artifact_id);
-            if !paths.contains(&in_path) {
-                return fail(
-                    "CHK.ARTIFACT_HASHES.VERIFY",
-                    format!("missing input bytes at {}", in_path),
-                );
-            }
-        }
     }
 
     // The rows above are right as far as they go. Now nothing may be left out.
-    let manifest = match read_zip_entry_json(zip, "run_manifest.json") {
-        Ok(value) => value,
-        Err(error) => {
-            return fail(
-                "CHK.ARTIFACT_HASHES.VERIFY",
-                format!("failed to read run_manifest.json: {error}"),
-            );
-        }
-    };
+    if let Err(message) =
+        check_pack_is_complete(zip, paths, &rows, hash_only, legacy_bundle, checklist)
+    {
+        return fail("CHK.ARTIFACT_HASHES.VERIFY", message);
+    }
+
+    pass("CHK.ARTIFACT_HASHES.VERIFY")
+}
+
+/// The hash list, the manifest, the artifact list, the files and the audit log must tell the same
+/// story. The rules that depend on the input profile are switched on by the shipped checklist.
+fn check_pack_is_complete<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    paths: &BTreeSet<String>,
+    rows: &[HashRow],
+    hash_only: bool,
+    legacy_bundle: bool,
+    checklist: &checklist::Checklist,
+) -> Result<(), String> {
     let hash_only_rule = |name: &str| {
         checklist.requires(
             "CHK.ARTIFACT_HASHES.VERIFY",
             &format!("/artifact_hashes_csv/if_inputs_profile_hash_only/{name}"),
         )
     };
+    let include_bytes_rule = |name: &str| {
+        checklist.requires(
+            "CHK.ARTIFACT_HASHES.VERIFY",
+            &format!("/artifact_hashes_csv/if_inputs_profile_include_bytes/{name}"),
+        )
+    };
+    let manifest = read_json_for_check(zip, "run_manifest.json")?;
+    let outputs = declared_entries(&manifest, "run_manifest.json", "outputs", "path")?;
+    let inputs = declared_entries(&manifest, "run_manifest.json", "inputs", "artifact_id")?;
+
     let align_inputs = !hash_only || hash_only_rule("require_manifest_hash_alignment");
-    if let Err(message) = check_hash_rows_are_complete(&rows, &manifest, paths, align_inputs) {
-        return fail("CHK.ARTIFACT_HASHES.VERIFY", message);
-    }
-    // Bundles before 1.1.0 did not record the event. They can never pass as truthful.
-    if hash_only && !legacy_bundle && hash_only_rule("require_audit_ingest_anchor") {
-        if let Err(message) = check_inputs_have_ingest_events(zip, &manifest) {
-            return fail("CHK.ARTIFACT_HASHES.VERIFY", message);
-        }
+    check_hash_rows_are_complete(rows, &outputs, &inputs, paths, align_inputs)?;
+
+    let list_path = "inputs_snapshot/artifact_list.json";
+    let list = read_json_for_check(zip, list_path)?;
+    let listed = declared_entries(&list, list_path, "artifacts", "artifact_id")?;
+    check_artifact_list_matches_inputs(listed, inputs.clone())?;
+
+    if hash_only {
+        check_no_input_bytes(rows, &inputs, paths)?;
+    } else {
+        check_included_input_bytes(
+            zip,
+            paths,
+            &inputs,
+            include_bytes_rule("require_inputs_snapshot_artifacts_dir"),
+            include_bytes_rule("recompute_input_hash_match"),
+        )?;
     }
 
-    pass("CHK.ARTIFACT_HASHES.VERIFY")
+    // Addendum B 3.1 requires the event for every run, so the other profile does not lift the
+    // rule. Bundles before 1.1.0 did not record it; they can never pass as truthful.
+    let anchor_inputs = !hash_only || hash_only_rule("require_audit_ingest_anchor");
+    if anchor_inputs && !legacy_bundle {
+        check_inputs_have_ingest_events(zip, &inputs)?;
+    }
+    Ok(())
+}
+
+fn read_json_for_check<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    read_zip_entry_json(zip, path).map_err(|error| format!("failed to read {path}: {error}"))
+}
+
+/// What a document declares about one artifact or file: its name, SHA-256 and size.
+type DeclaredEntry<'a> = (&'a str, &'a str, u64);
+
+fn declared_entries<'a>(
+    document: &'a serde_json::Value,
+    file: &str,
+    collection: &str,
+    name_field: &str,
+) -> Result<Vec<DeclaredEntry<'a>>, String> {
+    let entries = document
+        .get(collection)
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| format!("{file} {collection} must be an array"))?;
+    let mut declared = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry.get(name_field).and_then(|value| value.as_str());
+        let sha256 = entry.get("sha256").and_then(|value| value.as_str());
+        let bytes = entry.get("bytes").and_then(|value| value.as_u64());
+        let (Some(name), Some(sha256), Some(bytes)) = (name, sha256, bytes) else {
+            return Err(format!(
+                "{file} {collection} entry needs {name_field}, sha256 and bytes"
+            ));
+        };
+        declared.push((name, sha256, bytes));
+    }
+    Ok(declared)
 }
 
 /// The hash list must hold exactly one row, with the same hash and size, for every manifest
 /// output and (with `align_inputs`) every manifest input, and one row for every exported file.
+/// Every deliverable must be a manifest output.
 fn check_hash_rows_are_complete(
     rows: &[HashRow],
-    manifest: &serde_json::Value,
+    outputs: &[DeclaredEntry],
+    inputs: &[DeclaredEntry],
     paths: &BTreeSet<String>,
     align_inputs: bool,
 ) -> Result<(), String> {
@@ -888,12 +973,13 @@ fn check_hash_rows_are_complete(
         }
     }
 
-    compare_manifest_with_rows(manifest, "outputs", "path", &by_path)?;
+    compare_manifest_with_rows("outputs", outputs, &by_path)?;
     if align_inputs {
-        let inputs = compare_manifest_with_rows(manifest, "inputs", "artifact_id", &by_id)?;
+        compare_manifest_with_rows("inputs", inputs, &by_id)?;
         // A row without a path names no file, so only the manifest can confirm it.
+        let input_ids: BTreeSet<&str> = inputs.iter().map(|(name, _, _)| *name).collect();
         for (artifact_id, path, _, _) in rows {
-            if path.is_empty() && !inputs.contains(artifact_id.as_str()) {
+            if path.is_empty() && !input_ids.contains(artifact_id.as_str()) {
                 return Err(format!(
                     "row for {artifact_id} has no path and is not a manifest input"
                 ));
@@ -901,82 +987,160 @@ fn check_hash_rows_are_complete(
         }
     }
 
-    for path in paths {
-        if path.starts_with("exports/")
-            && !path.ends_with('/')
-            && !by_path.contains_key(path.as_str())
-        {
+    let output_paths: BTreeSet<&str> = outputs.iter().map(|(name, _, _)| *name).collect();
+    for path in paths.iter().filter(|path| is_file_under(path, "exports/")) {
+        if !by_path.contains_key(path.as_str()) {
             return Err(format!("no row for exported file {path}"));
+        }
+        // exports/<pack>/deliverables/...; attachments are not outputs.
+        let is_deliverable = path
+            .split('/')
+            .nth(2)
+            .is_some_and(|folder| folder.eq_ignore_ascii_case("deliverables"));
+        if is_deliverable && !output_paths.contains(path.as_str()) {
+            return Err(format!(
+                "deliverable {path} is not a run_manifest.json output"
+            ));
         }
     }
     Ok(())
 }
 
-/// Compare one manifest list with the hash rows and return the names it holds.
-fn compare_manifest_with_rows<'a>(
-    manifest: &'a serde_json::Value,
+/// True for a file (not a folder entry) below `folder`. Some file systems ignore case, so a
+/// folder name in another case counts too.
+fn is_file_under(path: &str, folder: &str) -> bool {
+    !path.ends_with('/')
+        && path
+            .get(..folder.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(folder))
+}
+
+/// Compare one manifest list with the hash rows.
+fn compare_manifest_with_rows(
     collection: &str,
-    name_field: &str,
+    entries: &[DeclaredEntry],
     rows: &BTreeMap<&str, (&str, u64)>,
-) -> Result<BTreeSet<&'a str>, String> {
-    let entries = manifest
-        .get(collection)
-        .and_then(|value| value.as_array())
-        .ok_or_else(|| format!("run_manifest.json {collection} must be an array"))?;
-    let mut names = BTreeSet::new();
-    for entry in entries {
-        let name = entry
-            .get(name_field)
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| format!("run_manifest.json {collection} entry has no {name_field}"))?;
-        let sha256 = entry.get("sha256").and_then(|value| value.as_str());
-        let bytes = entry.get("bytes").and_then(|value| value.as_u64());
-        let Some((row_sha256, row_bytes)) = rows.get(name) else {
+) -> Result<(), String> {
+    for (name, sha256, bytes) in entries {
+        let Some(row) = rows.get(name) else {
             return Err(format!("no row for run_manifest.json {collection} {name}"));
         };
-        if sha256 != Some(*row_sha256) || bytes != Some(*row_bytes) {
+        if *row != (*sha256, *bytes) {
             return Err(format!(
                 "run_manifest.json {collection} and artifact_hashes.csv disagree about {name}"
             ));
         }
-        names.insert(name);
     }
-    Ok(names)
+    Ok(())
+}
+
+fn check_artifact_list_matches_inputs(
+    mut listed: Vec<DeclaredEntry>,
+    mut inputs: Vec<DeclaredEntry>,
+) -> Result<(), String> {
+    listed.sort_unstable();
+    inputs.sort_unstable();
+    if listed == inputs {
+        return Ok(());
+    }
+    let same = listed.iter().zip(&inputs).take_while(|(a, b)| a == b);
+    let first = same.count();
+    let name = listed
+        .get(first)
+        .or(inputs.get(first))
+        .map_or("", |(name, _, _)| *name);
+    Err(format!(
+        "inputs_snapshot/artifact_list.json and run_manifest.json inputs disagree about {name}"
+    ))
+}
+
+const INPUT_FILES: &str = "inputs_snapshot/artifacts/";
+
+/// Lock addendum 4.1.1: a HASH_ONLY bundle holds no raw input bytes.
+fn check_no_input_bytes(
+    rows: &[HashRow],
+    inputs: &[DeclaredEntry],
+    paths: &BTreeSet<String>,
+) -> Result<(), String> {
+    if let Some(path) = paths.iter().find(|path| is_file_under(path, INPUT_FILES)) {
+        return Err(format!("HASH_ONLY bundle holds input file {path}"));
+    }
+    let input_ids: BTreeSet<&str> = inputs.iter().map(|(name, _, _)| *name).collect();
+    for (artifact_id, path, _, _) in rows {
+        if !path.is_empty() && input_ids.contains(artifact_id.as_str()) {
+            return Err(format!(
+                "HASH_ONLY bundle holds input {artifact_id} as {path}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lock addendum 4.1.2: the bundle holds the bytes of every input, and their size and hash are
+/// the recorded ones. Beside them only an optional meta.json per input is allowed.
+fn check_included_input_bytes<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    paths: &BTreeSet<String>,
+    inputs: &[DeclaredEntry],
+    require_files: bool,
+    recompute: bool,
+) -> Result<(), String> {
+    let mut expected = BTreeSet::new();
+    for (artifact_id, sha256, size) in inputs {
+        let path = format!("{INPUT_FILES}{artifact_id}/bytes");
+        if paths.contains(&path) {
+            if recompute {
+                let bytes = read_zip_entry_bytes(zip, &path)
+                    .map_err(|error| format!("failed to read {path}: {error}"))?;
+                if bytes.len() as u64 != *size
+                    || crate::determinism::run_id::sha256_hex(&bytes) != *sha256
+                {
+                    return Err(format!("bytes at {path} are not the recorded input"));
+                }
+            }
+        } else if require_files {
+            return Err(format!("no input bytes at {path}"));
+        }
+        expected.insert(path);
+        expected.insert(format!("{INPUT_FILES}{artifact_id}/meta.json"));
+    }
+    let stray = paths
+        .iter()
+        .find(|path| is_file_under(path, INPUT_FILES) && !expected.contains(*path));
+    match stray {
+        Some(path) => Err(format!("{path} belongs to no run_manifest.json input")),
+        None => Ok(()),
+    }
 }
 
 /// Every manifest input must be anchored in the audit log of this run by an ARTIFACT_INGESTED
 /// event with the same hash and size, and by none that says something else.
 fn check_inputs_have_ingest_events<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
-    manifest: &serde_json::Value,
+    inputs: &[DeclaredEntry],
 ) -> Result<(), String> {
     let events = run_audit_events(zip, "ARTIFACT_INGESTED");
-    let inputs = manifest
-        .get("inputs")
-        .and_then(|value| value.as_array())
-        .ok_or("run_manifest.json inputs must be an array")?;
-    for input in inputs {
-        let artifact_id = input
-            .get("artifact_id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let mut anchored = false;
-        for event in &events {
-            let detail = |key: &str| event.get("details").and_then(|details| details.get(key));
-            if detail("artifact_id").and_then(|value| value.as_str()) != Some(artifact_id) {
-                continue;
-            }
-            if detail("artifact_sha256") != input.get("sha256")
-                || detail("size_bytes") != input.get("bytes")
-            {
+    let mut by_id: BTreeMap<&str, Vec<&serde_json::Value>> = BTreeMap::new();
+    for event in &events {
+        if let Some(details) = event.get("details") {
+            let id = details.get("artifact_id").and_then(|value| value.as_str());
+            by_id.entry(id.unwrap_or("")).or_default().push(details);
+        }
+    }
+    for (artifact_id, sha256, bytes) in inputs {
+        let Some(anchors) = by_id.get(artifact_id) else {
+            return Err(format!("no ARTIFACT_INGESTED event for {artifact_id}"));
+        };
+        for details in anchors {
+            let event_sha256 = details
+                .get("artifact_sha256")
+                .and_then(|value| value.as_str());
+            let event_bytes = details.get("size_bytes").and_then(|value| value.as_u64());
+            if event_sha256 != Some(*sha256) || event_bytes != Some(*bytes) {
                 return Err(format!(
                     "ARTIFACT_INGESTED event disagrees with run_manifest.json about {artifact_id}"
                 ));
             }
-            anchored = true;
-        }
-        if !anchored {
-            return Err(format!("no ARTIFACT_INGESTED event for {artifact_id}"));
         }
     }
     Ok(())

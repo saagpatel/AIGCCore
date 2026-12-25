@@ -47,6 +47,13 @@ mod tests {
         // The validator switches these checks on from the shipped checklist.
         assert!(checklist.requires(id, &anchor));
         assert!(checklist.requires(id, &alignment));
+        for flag in [
+            "require_inputs_snapshot_artifacts_dir",
+            "recompute_input_hash_match",
+        ] {
+            let pointer = format!("/artifact_hashes_csv/if_inputs_profile_include_bytes/{flag}");
+            assert!(checklist.requires(id, &pointer), "{flag}");
+        }
 
         assert!(!checklist.requires(id, "/artifact_hashes_csv/no_such_flag"));
         assert!(!checklist.requires(id, "/artifact_hashes_csv/hash_algo"));
