@@ -16,7 +16,7 @@ require-deps: require-tools
 
 setup: require-tools
 	pnpm install --frozen-lockfile
-	pnpm exec playwright install chromium
+	PLAYWRIGHT_SKIP_BROWSER_GC=1 pnpm exec playwright install chromium
 
 check: require-deps
 	cargo fmt --all --check
