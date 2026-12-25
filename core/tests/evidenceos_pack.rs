@@ -62,6 +62,23 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
     let hash_2 = EvidenceBundleBuilder::build_zip(&bundle_root_2, &zip_2).unwrap();
     assert_eq!(hash_1, hash_2);
 
+    // The validator does not check the pack version or the locator, so check them here.
+    let citations_map: serde_json::Value = serde_json::from_slice(
+        &fs::read(bundle_root_1.join("exports/evidenceos/attachments/citations_map.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(citations_map["pack_version"], "1.1.0");
+    let citation = &citations_map["claims"][0]["citations"][0];
+    assert_eq!(citation["locator_type"], "TEXT_LINE_RANGE_V1");
+    assert_eq!(
+        citation["locator"],
+        json!({
+            "start_line": 1,
+            "end_line": 1,
+            "text_sha256": sha256_hex(b"evidence-input-bytes")
+        })
+    );
+
     let validator = BundleValidator::new_v3();
     let summary = validator.validate_zip(&zip_1, PolicyMode::STRICT).unwrap();
     assert_eq!(summary.overall, "PASS");
