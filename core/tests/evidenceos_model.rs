@@ -173,3 +173,27 @@ fn unknown_capability_names_are_refused_even_beside_known_ones() {
         assert!(error.to_string().contains("unknown capability"), "{error}");
     }
 }
+
+#[test]
+fn a_misspelled_control_family_is_refused_instead_of_reporting_missing_evidence() {
+    for label in ["Data Protection", "dataprotection", "Traceabilty"] {
+        let mut req = request_with_capabilities(vec![]);
+        req.evidence_items[0].control_family_labels = vec![label.to_string()];
+        let error = generate_evidenceos_artifacts(&req).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown control family"),
+            "{label}: {error}"
+        );
+        assert!(error.to_string().contains(label), "{error}");
+    }
+    // A known family beside the bad one does not hide it.
+    let mut req = request_with_capabilities(vec![]);
+    req.evidence_items[0].control_family_labels =
+        vec!["Traceability".to_string(), "Data Protection".to_string()];
+    assert!(generate_evidenceos_artifacts(&req).is_err());
+    // The exact names still work and map the control.
+    let mut ok = request_with_capabilities(vec![]);
+    ok.evidence_items[0].control_family_labels = vec!["DataProtection".to_string()];
+    let out = generate_evidenceos_artifacts(&ok).unwrap();
+    assert!(!out.missing_control_ids.contains(&"CTRL-DP-001".to_string()));
+}

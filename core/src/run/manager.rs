@@ -443,12 +443,7 @@ impl RunManager {
             run_id: req.run_id.clone(),
             vault_id: req.vault_id.clone(),
             actor: Actor::System,
-            details: serde_json::json!({
-                "bundle_path": rel,
-                "bundle_sha256": bundle_sha,
-                "bundle_version": "EVIDENCE_BUNDLE_V1",
-                "validator_result": "PASS"
-            }),
+            details: export_completed_details(&bundle_zip, &bundle_sha),
             prev_event_hash: String::new(),
             event_hash: String::new(),
         })?;
@@ -549,6 +544,22 @@ fn harden_preflight_file_permissions(path: &Path) -> CoreResult<()> {
     Ok(())
 }
 
+/// Details of the EXPORT_COMPLETED audit event. The archive is named by its file
+/// name only (a relative path, as the taxonomy says), never by the folder it was
+/// written to, which can be a home folder with a user name in it.
+fn export_completed_details(bundle_zip: &Path, bundle_sha256: &str) -> serde_json::Value {
+    let recorded_name = bundle_zip
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    serde_json::json!({
+        "bundle_path": recorded_name,
+        "bundle_sha256": bundle_sha256,
+        "bundle_version": "EVIDENCE_BUNDLE_V1",
+        "validator_result": "PASS"
+    })
+}
+
 fn remove_exported_bytes(path: &Path, context: &str) -> CoreResult<()> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
@@ -610,8 +621,8 @@ fn now_rfc3339_utc() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        harden_preflight_file_permissions, remove_exported_bytes, remove_stale_export_on_error,
-        valid_transition, PreflightArtifacts, RunState,
+        export_completed_details, harden_preflight_file_permissions, remove_exported_bytes,
+        remove_stale_export_on_error, valid_transition, PreflightArtifacts, RunState,
     };
 
     #[test]
@@ -700,5 +711,19 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(std::fs::symlink_metadata(&bundle).is_err());
+    }
+    #[test]
+    fn export_completed_names_the_archive_without_its_folder() {
+        let details = export_completed_details(
+            std::path::Path::new("/Users/alice/Documents/exports/bundle_1.zip"),
+            &"a".repeat(64),
+        );
+        assert_eq!(details["bundle_path"], "bundle_1.zip");
+        assert!(!details.to_string().contains("alice"));
+        assert_eq!(details["bundle_sha256"], "a".repeat(64));
+        assert_eq!(
+            export_completed_details(std::path::Path::new(""), "x")["bundle_path"],
+            ""
+        );
     }
 }

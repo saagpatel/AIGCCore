@@ -483,6 +483,16 @@ fn command_arguments_sha256<T: Serialize>(input: &T) -> Result<String, String> {
     Ok(sha256_hex(&bytes))
 }
 
+/// Only the program's file name goes into a file that is shared. The full path
+/// holds the folder it was started from, which can be a home folder with a user
+/// name in it. The program's hash identifies it.
+fn portable_executable_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 fn local_export_authority(
     run_id: &str,
     entrypoint: &str,
@@ -509,7 +519,7 @@ fn local_export_authority(
         format!("aigccore-tauri:{entrypoint}"),
         option_env!("AIGC_SOURCE_REVISION")
             .unwrap_or(concat!("aigccore-package-", env!("CARGO_PKG_VERSION"))),
-        executable_path.display().to_string(),
+        portable_executable_name(&executable_path),
         executable_hash,
         arguments_sha256,
         sha256_hex(&environment_bytes),
@@ -977,12 +987,13 @@ mod tests {
 
     #[test]
     fn citation_ranges_that_do_not_exist_are_refused() {
-        let cases: [(&str, Option<u64>, Option<u64>, &str); 5] = [
+        let cases: [(&str, Option<u64>, Option<u64>, &str); 6] = [
             ("one\ntwo", Some(1), Some(3), "past the last line"),
             ("one\ntwo", Some(0), Some(1), "invalid"),
             ("one\ntwo", Some(2), Some(1), "invalid"),
             ("one\ntwo", Some(1), None, "must be given together"),
             ("", None, None, "no lines to cite"),
+            ("one\n\n  \ntwo", Some(2), Some(3), "only blank lines"),
         ];
         for (body, start, end, expected) in cases {
             let mut input = default_form_input();
@@ -995,5 +1006,61 @@ mod tests {
                 "{body:?} {start:?} {end:?}: {error}"
             );
         }
+    }
+    #[test]
+    fn only_the_program_file_name_is_recorded() {
+        let name = portable_executable_name(std::path::Path::new(
+            "/Users/alice/Applications/AIGC Core.app/Contents/MacOS/aigc-core",
+        ));
+        assert_eq!(name, "aigc-core");
+        assert_eq!(
+            portable_executable_name(std::path::Path::new("/")),
+            "unknown"
+        );
+        assert_eq!(
+            portable_executable_name(std::path::Path::new("")),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn no_file_in_the_exported_zip_holds_a_machine_path() {
+        let result = generate_evidenceos_bundle(default_form_input()).expect("export completes");
+        let exe = std::env::current_exe().unwrap();
+        let mut needles: Vec<String> = vec![
+            exe.parent().unwrap().to_string_lossy().into_owned(),
+            std::env::temp_dir()
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string(),
+            result.bundle_path.clone(),
+        ];
+        if let Ok(home) = std::env::var("HOME") {
+            if home.len() > 1 {
+                needles.push(home);
+            }
+        }
+        let file = fs::File::open(&result.bundle_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut checked = 0;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            for needle in &needles {
+                assert!(!text.contains(needle.as_str()), "{name} holds {needle}");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 10, "expected a full bundle, saw {checked} files");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&read_zip_text(&result.bundle_path, "run_manifest.json")).unwrap();
+        assert_eq!(
+            manifest["evidence_authority"]["source"]["executable"],
+            exe.file_name().unwrap().to_string_lossy().as_ref()
+        );
+        fs::remove_file(&result.bundle_path).unwrap();
     }
 }
