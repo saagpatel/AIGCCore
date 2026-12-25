@@ -92,8 +92,11 @@ The claim is cited as `TEXT_LINE_RANGE_V1`: `start_line` and `end_line`
 Normalization turns `\r\n` and lone `\r` into `\n` and changes nothing else;
 a final line break does not start another line. `citation_start_line` and
 `citation_end_line` are optional and come as a pair. With neither, the claim
-cites every line of `artifact_body`. A range that is past the last line, or an
-empty body (which has no lines), is rejected before the export starts.
+cites every line of `artifact_body`. A range that is past the last line, a range of
+only blank lines, or an empty body (which has no lines), is rejected before the
+export starts. `control_families_csv` names must be library families
+(`AccessControl`, `Auditability`, `DataProtection`, `NetworkGovernance`,
+`ModelGovernance`, `Traceability`); another name is rejected.
 
 `artifact_sha256`, when present, must be the lowercase SHA-256 of the exact
 UTF-8 bytes of `artifact_body`, including an empty body as zero bytes. The
@@ -104,32 +107,14 @@ fallback text or bytes.
 Invalid requests include both a malformed digest and a well-formed digest for
 different payload bytes:
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "demo_sha256",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"demo_sha256","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
+<!-- prettier-ignore -->
 ```json
-{
-  "input": {
-    "enabled_capabilities": ["Traceability"],
-    "artifact_title": "Example",
-    "artifact_body": "Bounded local evidence",
-    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-    "artifact_tags_csv": "OPS",
-    "control_families_csv": "Traceability",
-    "claim_text": "Example claim"
-  }
-}
+{"input":{"enabled_capabilities":["Traceability"],"artifact_title":"Example","artifact_body":"Bounded local evidence","artifact_sha256":"0000000000000000000000000000000000000000000000000000000000000000","artifact_tags_csv":"OPS","control_families_csv":"Traceability","claim_text":"Example claim"}}
 ```
 
 Both invocations reject with a command error. The first digest fails format
@@ -242,7 +227,7 @@ Limits: 1 to 12 files, each at most 1,000,000 bytes and 4,000,000 bytes in all;
 names end in `.txt`, `.md` or `.markdown` and are unique; no file may be
 empty or hold a NUL character. 1 to 200 claims, each at most 4,000 characters
 and 20 citations. A citation must name a loaded file and a range that exists in
-it (1-based, inclusive, after line endings are normalized). A bad request is
+it and holds some text (1-based, inclusive, after line endings are normalized). A bad request is
 rejected before anything is written. The response is the same as for
 `generate_evidenceos_bundle`.
 
@@ -262,7 +247,7 @@ The bundle differs from the single-text export in these ways:
 - The bundle validator re-reads every carried file. Each must be listed in the
   manifest and the run manifest at its own `inputs_snapshot/artifacts/` path
   and match both hashes. A text line citation fails if its file is missing or
-  changed, its range does not exist, or its hash does not match the normalized
+  changed, its range does not exist or holds only blank lines, or its hash does not match the normalized
   text. Only the citations into a changed file fail.
 
 See `docs/adr/0015-evidence-binder.md`.
