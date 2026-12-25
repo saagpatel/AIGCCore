@@ -1,9 +1,11 @@
 rules:
-  # A low-confidence rule. These release files read caches that only this repository's own branches can write.
+  # A low-confidence rule. This release file reads caches that only this repository's own branches can write.
+  # Owner: repo maintainer. Expires: 2027-03-31. Remove when the release job no longer restores caches.
   cache-poisoning:
     ignore:
       - release-desktop.yml
   # Signing secrets sit in repository secrets, not an environment. Moving them is an owner setting.
+  # Owner: repo maintainer. Expires: 2027-03-31. Remove when the secrets sit in an environment.
   secrets-outside-env:
     ignore:
       - release-desktop.yml
