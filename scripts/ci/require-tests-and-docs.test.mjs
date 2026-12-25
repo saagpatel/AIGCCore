@@ -33,7 +33,7 @@ fn another_production_function() {}
 
 const oneLine = { source: "assert!(a());\n", patch: "@@ -1 +1 @@\n-old();\n+assert!(a());\n" };
 
-function check({ paths, raw, source = oneLine.source, patch = oneLine.patch }) {
+function check({ paths, raw, source = oneLine.source, old = "", patch = oneLine.patch }) {
   return policyFailures(base, (...args) => {
     if (args.includes("--name-only")) {
       assert.deepEqual(args, ["diff", "--name-only", range]);
@@ -46,7 +46,7 @@ function check({ paths, raw, source = oneLine.source, patch = oneLine.patch }) {
     }
     if (args[0] === "cat-file") {
       assert.ok(args[1] === "blob" && [before, after].includes(args[2]), args.join(" "));
-      return source;
+      return args[2] === before ? old : source;
     }
     assert.deepEqual(args, [
       "diff",
@@ -361,26 +361,6 @@ test("a comment inside a cfg predicate does not make it a test marker", () => {
   }
 });
 
-test("a blank line or a comment in a test file does not satisfy the Rust rule", () => {
-  const testFile = mod("core/tests/audit.rs");
-  const edit = (source, line) =>
-    check({
-      paths: [],
-      raw: mod(auditPath) + testFile,
-      source,
-      patch: `@@ -0,0 +${line} @@\n+${source.split("\n")[line - 1]}\n`,
-    });
-  const source = "\n// a note\n   \n#[test]\nfn t() { assert!(a()); }\n";
-  for (const line of [1, 2, 3]) assert.deepEqual(edit(source, line), missingTests, `line ${line}`);
-  assert.deepEqual(edit(source, 5), []);
-  assert.deepEqual(
-    check({ ...audit, source: inlineTests.replace("    #[test]", "\n"), patch: "@@ -4,0 +5 @@\n" }),
-    missingTests,
-  );
-  const added = `${audit.raw}:000000 100644 ${missing} ${after} A\0core/tests/new.rs\0`;
-  assert.deepEqual(check({ paths: [], raw: added, source: "// later\n\n" }), missingTests);
-});
-
 /** What the rule says about going from the files in `from` to those in `to`, in a real repository. */
 function between(from, to) {
   const dir = mkdtempSync(join(tmpdir(), "rule-"));
@@ -436,6 +416,27 @@ test("comments and blank lines in every form are no test update", () => {
       between({ [LIB]: inside(from[LIB], "") }, { [LIB]: inside(fixed, added) }),
       missingTests,
       `an inline module with ${added}`,
+    );
+  }
+  // A comment behind the code and other indentation leave the code as it was.
+  for (const same of [
+    oneTest.replace("1); }", "1); } // hi"),
+    oneTest.replace("1); }", "1); /* hi */ }"),
+    oneTest.replace("fn one() {", "    fn one()\n    {\n        "),
+  ]) {
+    assert.notEqual(same, oneTest);
+    assert.deepEqual(between(from, { [LIB]: fixed, [TESTS]: same }), missingTests, same);
+    const inside = (body, tests) => `${body}#[cfg(test)]\nmod tests {\n${tests}}\n`;
+    assert.deepEqual(
+      between({ [LIB]: inside(from[LIB], oneTest) }, { [LIB]: inside(fixed, same) }),
+      missingTests,
+      `inside: ${same}`,
+    );
+    const other = same.replace("one(), 1", "one(), 2");
+    assert.deepEqual(
+      between({ [LIB]: inside(from[LIB], oneTest) }, { [LIB]: inside(fixed, other) }),
+      [],
+      `inside, changed: ${other}`,
     );
   }
   const text = `${oneTest}#[test]\nfn two() { assert_eq!(two(), "/* no comment"); }\n`;
@@ -498,6 +499,28 @@ test("a module may go together with its test and the lines that named it", () =>
     between({ [LIB]: rest, ...old, "core/tests/other.rs": oneTest }, { [LIB]: rest }),
     missingTests,
     "the test of something else",
+  );
+  // An attribute belongs to the line below it. The one of guard must not go with old.
+  const debug = "#[cfg(debug_assertions)]\n";
+  const guard = { "core/src/guard.rs": "fn g() {}\n" };
+  const two = (first, second) => ({
+    [LIB]: `${first}mod old;\n${second}mod guard;\n${rest}`,
+    ...guard,
+  });
+  const left = (attribute) => ({ [LIB]: `${attribute}mod guard;\n${rest}`, ...guard });
+  assert.deepEqual(between({ ...two("", debug), ...old, ...itsTest }, left("")), missingTests);
+  assert.deepEqual(between({ ...two("", debug), ...old, ...itsTest }, left(debug)), []);
+  // Git shows this one as `mod old;` and the attribute below it.
+  assert.deepEqual(between({ ...two(debug, debug), ...old, ...itsTest }, left(debug)), []);
+  assert.deepEqual(between({ ...two(debug, ""), ...old, ...itsTest }, left(debug)), missingTests);
+  // Another module of the same name, somewhere else, is not the one that was named here.
+  const elsewhere = { "core/src/x/old.rs": "fn x() {}\n", "core/src/x.rs": "mod old;\n" };
+  assert.deepEqual(
+    between(
+      { [LIB]: `mod x;\nmod old;\n${rest}`, ...old, ...elsewhere, ...itsTest },
+      { [LIB]: `mod x;\n${rest}`, ...old, "core/src/x.rs": "mod old;\n" },
+    ),
+    missingTests,
   );
   // An attribute alone is not a line that names a module.
   assert.deepEqual(
