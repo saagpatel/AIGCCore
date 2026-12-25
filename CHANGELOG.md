@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A claim over pasted text is cited by `TEXT_LINE_RANGE_V1` with real line numbers and the hash of the normalized text, not a placeholder PDF span.
 - The evidence index PDF shows every row: it starts new pages and wraps long rows instead of running off the page, and shows characters outside the PDF font encoding (WinAnsi) as code points. `DETERMINISM.PDF_CAPABLE_V1` now reads the PDFs in a bundle instead of always reporting "not applicable".
 - A claim's place in `evidence_narrative.md` carries the hash of the whole normalized narrative, as the lock addendum asks, not of the claim text alone, and a lone `\r` in a claim no longer shifts the line numbers behind it. Development packs carry the old hash.
+- `CHK.ARTIFACT_HASHES.VERIFY` no longer passes when `artifact_hashes.csv` is empty or misses a row. Every manifest input and output needs exactly one row with the same hash and size, and every file under `exports/` needs a row. Every deliverable must be a manifest output, and `artifact_list.json` must name the same inputs. Duplicate rows and unknown input export profiles are refused.
+- The export writes an `ARTIFACT_INGESTED` audit event for the pasted text, and the validator requires a matching event for each input. Bundles stamped 1.1.0 that an earlier development build wrote without the event now fail; export them again. Bundles before 1.1.0 stay inspectable.
+- An `INCLUDE_INPUT_BYTES` bundle must hold the recorded bytes of every input, and a `HASH_ONLY` bundle must not hold files under `inputs_snapshot/artifacts/`. Before, the profile could promise bytes that were missing or different.
+- The validator refuses archives with two entries of one name (`DUPLICATE_ENTRY_NAME`) or with names that are absolute or hold a backslash, an empty part, `.` or `..` (`UNSAFE_ENTRY_NAME`).
+- A `|`, a backslash or a line break in a title or tag no longer moves the cells of the Markdown evidence index into the wrong columns.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.

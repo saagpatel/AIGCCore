@@ -236,6 +236,25 @@ fn make_self_audit_inputs(bundle_root: &Path, policy_mode: PolicyMode) -> Eviden
     let _ = audit
         .append(AuditEvent {
             ts_utc: fixed_ts(),
+            event_type: "ARTIFACT_INGESTED".to_string(),
+            run_id: run_id.clone(),
+            vault_id: vault_id.clone(),
+            actor: Actor::System,
+            details: json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": input_sha,
+                "content_type": "text/plain",
+                "size_bytes": input_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
+            }),
+            prev_event_hash: "".to_string(),
+            event_hash: "".to_string(),
+        })
+        .unwrap();
+    let _ = audit
+        .append(AuditEvent {
+            ts_utc: fixed_ts(),
             event_type: "EGRESS_REQUEST_BLOCKED".to_string(),
             run_id: run_id.clone(),
             vault_id: vault_id.clone(),
@@ -564,6 +583,25 @@ fn make_evidenceos_inputs(policy_mode: PolicyMode) -> EvidenceBundleInputs {
             details: json!({
                 "allowlist_hash_sha256": sha256_hex(b""),
                 "allowlist_count": 0
+            }),
+            prev_event_hash: "".to_string(),
+            event_hash: "".to_string(),
+        })
+        .unwrap();
+    let _ = audit
+        .append(AuditEvent {
+            ts_utc: fixed_ts(),
+            event_type: "ARTIFACT_INGESTED".to_string(),
+            run_id: run_id.clone(),
+            vault_id: vault_id.clone(),
+            actor: Actor::System,
+            details: json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": input_sha,
+                "content_type": "text/plain",
+                "size_bytes": input_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
             }),
             prev_event_hash: "".to_string(),
             event_hash: "".to_string(),
