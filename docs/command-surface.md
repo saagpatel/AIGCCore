@@ -97,7 +97,8 @@ cites every line of `artifact_body`. A range that is past the last line, a range
 only blank lines, or an empty body (which has no lines), is rejected before the
 export starts. `control_families_csv` names must be library families
 (`AccessControl`, `Auditability`, `DataProtection`, `NetworkGovernance`,
-`ModelGovernance`, `Traceability`); another name is rejected.
+`ModelGovernance`, `Traceability`); another name is rejected. An empty field means
+`Traceability`; a field with only commas in it is rejected.
 
 `artifact_sha256`, when present, must be the lowercase SHA-256 of the exact
 UTF-8 bytes of `artifact_body`, including an empty body as zero bytes. The
