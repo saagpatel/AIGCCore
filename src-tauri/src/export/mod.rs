@@ -83,6 +83,19 @@ pub(crate) fn generate_evidenceos_bundle(
                 "allowlist_count":network_policy.allowlist.len()
             }),
         ),
+        // Text from the form has no file behind it, so there is no path to record.
+        (
+            "ARTIFACT_INGESTED",
+            Actor::System,
+            json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": artifact_sha,
+                "content_type": "text/plain",
+                "size_bytes": artifact_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
+            }),
+        ),
     ];
     for (event_type, actor, details) in events {
         audit
@@ -832,6 +845,21 @@ mod tests {
         };
         assert!(!audit_bytes.contains("VAULT_ENCRYPTION_STATUS"));
         assert!(!audit_bytes.contains("EGRESS_REQUEST_BLOCKED"));
+        let ingested: Vec<serde_json::Value> = audit_bytes
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| event["event_type"] == "ARTIFACT_INGESTED")
+            .collect();
+        assert_eq!(ingested.len(), 1);
+        let details = &ingested[0]["details"];
+        let manifest = read_json("run_manifest.json");
+        assert_eq!(details["artifact_id"], manifest["inputs"][0]["artifact_id"]);
+        assert_eq!(
+            details["artifact_sha256"],
+            sha256_hex(b"Bounded local evidence")
+        );
+        assert_eq!(details["size_bytes"], 22);
+        assert!(details["origin_path"].is_null());
 
         assert!(std::path::Path::new(&result.bundle_path).is_file());
         fs::remove_file(&result.bundle_path).unwrap();

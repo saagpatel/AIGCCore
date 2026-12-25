@@ -52,15 +52,35 @@ pub fn render_evidence_index_markdown(items: &[EvidenceItem]) -> String {
     for row in rows {
         out.push(format!(
             "| {} | {} | {} | {} | {} |",
-            row.artifact_id,
-            row.artifact_sha256,
-            row.title,
-            row.tags.join(", "),
-            row.control_family_labels.join(", ")
+            markdown_cell(&row.artifact_id),
+            markdown_cell(&row.artifact_sha256),
+            markdown_cell(&row.title),
+            markdown_cell(&row.tags.join(", ")),
+            markdown_cell(&row.control_family_labels.join(", "))
         ));
     }
     out.push("".to_string());
     out.join("\n")
+}
+
+/// Text for one Markdown table cell: a bar would start the next column and a line break the next
+/// row, so bars and backslashes are escaped and each line break becomes one space.
+fn markdown_cell(text: &str) -> String {
+    let mut cell = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' | '|' => {
+                cell.push('\\');
+                cell.push(c);
+            }
+            // The line feed of a CRLF pair adds the space.
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => cell.push(' '),
+            _ => cell.push(c),
+        }
+    }
+    cell
 }
 
 pub fn render_evidence_index_pdf(items: &[EvidenceItem], run_id: &str) -> Vec<u8> {
