@@ -27,3 +27,14 @@ test-results/
 
 # Repository-owned local build state
 .local-build/
+
+# Keys and signing files never belong in Git
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+id_ed25519
+*.mobileprovision
