@@ -5,7 +5,14 @@ const repo = process.cwd();
 const coreSrc = path.join(repo, "core", "src");
 const allowFile = path.join(coreSrc, "policy", "no-such.rs");
 
-const forbiddenPatterns = ["reqwest::", "ureq::", "surf::", "hyper::Client", "std::net::TcpStream"];
+const forbiddenPatterns = [
+  "serde_json::",
+  "reqwest::",
+  "ureq::",
+  "surf::",
+  "hyper::Client",
+  "std::net::TcpStream",
+];
 
 function walk(dir, out = []) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
