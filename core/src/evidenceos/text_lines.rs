@@ -53,14 +53,21 @@ fn check_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<()> {
     Ok(())
 }
 
+/// A line number that came from outside as an index, or an error when it does
+/// not fit one.
+fn to_index(line: u64) -> CoreResult<usize> {
+    usize::try_from(line)
+        .map_err(|_| CoreError::EvidenceOsValidation(format!("line number {line} is too large")))
+}
+
 /// The words on lines `start_line..=end_line` of `raw`, joined with `\n`.
 pub fn lines_in_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<String> {
     check_range(raw, start_line, end_line)?;
     let normalized = normalize_text(raw);
     let selected: Vec<&str> = normalized
         .lines()
-        .skip((start_line - 1) as usize)
-        .take((end_line - start_line + 1) as usize)
+        .skip(to_index(start_line - 1)?)
+        .take(to_index(end_line - start_line + 1)?)
         .collect();
     Ok(selected.join("\n"))
 }
@@ -80,7 +87,7 @@ pub fn non_blank_prefix(raw: &str) -> Vec<u32> {
 
 /// Refuse a range that exists but holds only blank lines: a citation of nothing.
 pub fn check_range_not_blank(prefix: &[u32], start_line: u64, end_line: u64) -> CoreResult<()> {
-    let (start, end) = (start_line as usize, end_line as usize);
+    let (start, end) = (to_index(start_line)?, to_index(end_line)?);
     // Reversed, zero and past-the-end ranges hold nothing to cite either; check
     // them first so the lookups below cannot go out of bounds.
     if start == 0 || start > end || end >= prefix.len() || prefix[end] == prefix[start - 1] {
@@ -146,7 +153,15 @@ mod tests {
         assert_eq!(non_blank_prefix(text), vec![0, 1, 1, 1, 1, 2]);
         // The public helper itself never panics on a reversed, zero or past-the-end range.
         let one_line = non_blank_prefix("only");
-        for (start, end) in [(3, 1), (0, 1), (2, 2), (1, 0), (u64::MAX, 1)] {
+        for (start, end) in [
+            (3, 1),
+            (0, 1),
+            (2, 2),
+            (1, 0),
+            (u64::MAX, 1),
+            (1, u64::MAX),
+            (u64::MAX, u64::MAX),
+        ] {
             assert!(
                 check_range_not_blank(&one_line, start, end).is_err(),
                 "{start}-{end}"
