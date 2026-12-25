@@ -1,6 +1,7 @@
 use crate::error::CoreResult;
 use crate::eval::registry::{not_applicable_allowed, registry_v3, GateRegistry};
 use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
+use crate::evidenceos::pdf::verify_text_pdf;
 use crate::policy::types::PolicyMode;
 use crate::validator::{BundleValidator, ValidationSummary};
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,7 @@ impl EvalRunner {
             evaluate_evidenceos_outputs_gate(bundle_zip)?;
         let (mapping_review_result, mapping_review_msg) =
             evaluate_evidenceos_mapping_review_gate(bundle_zip)?;
+        let pdf_gate = evaluate_pdf_determinism_gate(bundle_zip)?;
         Ok(map_validator_to_gates(
             &summary,
             &self.registry,
@@ -54,6 +56,7 @@ impl EvalRunner {
             (allowlist_result, allowlist_msg),
             (evidence_outputs_result, evidence_outputs_msg),
             (mapping_review_result, mapping_review_msg),
+            pdf_gate,
         ))
     }
 
@@ -242,6 +245,7 @@ fn map_validator_to_gates(
     allowlist_gate: (String, String),
     evidence_outputs_gate: (String, String),
     mapping_review_gate: (String, String),
+    pdf_gate: (String, String),
 ) -> Vec<GateRunResult> {
     let policy_str = match policy {
         PolicyMode::STRICT => "STRICT",
@@ -282,10 +286,7 @@ fn map_validator_to_gates(
                 summary.vault_crypto_message(),
             ),
             "DETERMINISM.ZIP_PACKAGING_V1" => summary.result_for_check("CHK.DETERMINISM.ZIP_RULES"),
-            "DETERMINISM.PDF_CAPABLE_V1" => (
-                "NOT_APPLICABLE".to_string(),
-                "No PDFs in self-audit bundle".to_string(),
-            ),
+            "DETERMINISM.PDF_CAPABLE_V1" => pdf_gate.clone(),
             "EVIDENCEOS.OUTPUTS_PRESENT_V1" => evidence_outputs_gate.clone(),
             "EVIDENCEOS.MAPPING_REVIEW_PRESENT_V1" => mapping_review_gate.clone(),
             _ => {
@@ -444,6 +445,78 @@ fn evaluate_evidenceos_mapping_review_gate(bundle_zip: &Path) -> CoreResult<(Str
     Ok(("PASS".to_string(), "ok".to_string()))
 }
 
+/// Every PDF deliverable must be the deterministic writer's output for this run.
+///
+/// PDFs are found by declared content type and by name, so neither a missing extension nor a
+/// missing manifest entry hides one. Input artifacts are evidence, not deliverables, and are left out.
+fn evaluate_pdf_determinism_gate(bundle_zip: &Path) -> CoreResult<(String, String)> {
+    let gate = |result: &str, message: String| Ok((result.to_string(), message));
+    let file = File::open(bundle_zip)?;
+    let mut zip = ZipArchive::new(file).map_err(|e| crate::error::CoreError::Zip(e.to_string()))?;
+    let manifest = read_zip_json(&mut zip, "run_manifest.json").unwrap_or_default();
+
+    let mut paths = BTreeSet::new();
+    for name in zip.file_names() {
+        let name = name.map_err(|e| crate::error::CoreError::Zip(e.to_string()))?;
+        if name.starts_with("exports/")
+            && name.contains("/deliverables/")
+            && name.to_ascii_lowercase().ends_with(".pdf")
+        {
+            paths.insert(name.to_string());
+        }
+    }
+    for output in manifest["outputs"].as_array().into_iter().flatten() {
+        let content_type = output["content_type"].as_str().unwrap_or_default();
+        let media_type = content_type.split(';').next().unwrap_or_default().trim();
+        if media_type.eq_ignore_ascii_case("application/pdf") {
+            paths.insert(output["path"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    if paths.is_empty() {
+        return gate("NOT_APPLICABLE", "no PDF deliverables".to_string());
+    }
+
+    let policy =
+        read_zip_json(&mut zip, "inputs_snapshot/policy_snapshot.json").unwrap_or_default();
+    match policy["determinism"]["pdf_determinism_enabled"].as_bool() {
+        Some(true) => {}
+        Some(false) => {
+            return gate("NOT_APPLICABLE", "PDF determinism is disabled".to_string());
+        }
+        None => {
+            return gate(
+                "FAIL",
+                "policy snapshot does not state pdf_determinism_enabled".to_string(),
+            );
+        }
+    }
+    let Some(run_id) = manifest["run_id"].as_str() else {
+        return gate("FAIL", "run manifest has no run_id".to_string());
+    };
+    for path in &paths {
+        let mut pdf = Vec::new();
+        match zip.by_name(path) {
+            Ok(mut entry) => entry.read_to_end(&mut pdf)?,
+            Err(_) => {
+                return gate(
+                    "FAIL",
+                    format!("declared PDF {path:?} is not in the bundle"),
+                )
+            }
+        };
+        if let Err(reason) = verify_text_pdf(&pdf, run_id) {
+            return gate("FAIL", format!("{path}: {reason}"));
+        }
+    }
+    gate("PASS", "ok".to_string())
+}
+
+fn read_zip_json<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, path: &str) -> Option<Value> {
+    let mut body = String::new();
+    zip.by_name(path).ok()?.read_to_string(&mut body).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
 fn is_evidenceos_pack<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>) -> bool {
     let mut f = match zip.by_name("BUNDLE_INFO.json") {
         Ok(v) => v,
@@ -586,10 +659,11 @@ fn evaluate_offline_allowlist_from_ndjson(ndjson: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::{
-        evaluate_offline_allowlist_from_ndjson, map_validator_to_gates, EvalRunner, GateRunResult,
-        UNMAPPED_GATE_MESSAGE_PREFIX,
+        evaluate_offline_allowlist_from_ndjson, evaluate_pdf_determinism_gate,
+        map_validator_to_gates, EvalRunner, GateRunResult, UNMAPPED_GATE_MESSAGE_PREFIX,
     };
     use crate::eval::registry::{GateDef, GateRegistry};
+    use crate::evidenceos::pdf::render_text_pdf;
     use crate::policy::types::PolicyMode;
     use crate::validator::ValidationSummary;
     use serde_json::Value;
@@ -765,6 +839,7 @@ mod tests {
             ("PASS".to_string(), "test".to_string()),
             ("PASS".to_string(), "test".to_string()),
             ("PASS".to_string(), "test".to_string()),
+            ("PASS".to_string(), "test".to_string()),
         )
     }
 
@@ -931,19 +1006,70 @@ mod tests {
         assert!(results[0].message.contains("FUTURE.UNMAPPED_V1"));
     }
 
-    #[test]
-    fn explicit_pdf_gate_keeps_its_not_applicable_semantics() {
-        let results = map_single_gate(
-            "DETERMINISM.PDF_CAPABLE_V1",
-            "MAJOR",
-            &["STRICT"],
-            PolicyMode::STRICT,
-        );
+    fn pdf_gate(
+        files: &[(&str, &[u8])],
+        outputs: Value,
+        pdf_determinism_enabled: Value,
+    ) -> (String, String) {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("pdf.zip");
+        let manifest = serde_json::json!({"run_id":"r_1", "outputs":outputs}).to_string();
+        let policy = serde_json::json!({
+            "determinism":{"pdf_determinism_enabled":pdf_determinism_enabled}
+        })
+        .to_string();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let fixed: [(&str, &[u8]); 2] = [
+            ("run_manifest.json", manifest.as_bytes()),
+            ("inputs_snapshot/policy_snapshot.json", policy.as_bytes()),
+        ];
+        for (name, bytes) in fixed.iter().chain(files) {
+            writer
+                .start_file(*name, zip::write::FileOptions::<()>::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        evaluate_pdf_determinism_gate(&path).unwrap()
+    }
 
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].result, "NOT_APPLICABLE");
-        assert_eq!(results[0].severity, "MAJOR");
-        assert_eq!(results[0].message, "No PDFs in self-audit bundle");
+    #[test]
+    fn pdf_gate_reads_every_pdf_deliverable() {
+        let good = render_text_pdf(&["row".to_string()], "r_1");
+        let other_run = render_text_pdf(&["row".to_string()], "r_2");
+        let index = "exports/p/deliverables/index.pdf";
+        let none = || serde_json::json!([]);
+        let declared = serde_json::json!([
+            {"path":"exports/p/deliverables/report", "content_type":"Application/PDF; v=1"}
+        ]);
+        let gate = |files: &[(&str, &[u8])], outputs| pdf_gate(files, outputs, true.into());
+
+        assert_eq!(gate(&[(index, &good)], none()).0, "PASS");
+        let (result, message) = gate(&[(index, &other_run)], none());
+        assert_eq!(result, "FAIL");
+        assert!(message.contains(index), "{message}");
+        // One bad file fails the gate even when another is good, whatever its name's case.
+        let upper = "exports/p/deliverables/Z.PDF";
+        assert_eq!(gate(&[(index, &good), (upper, b"%PDF")], none()).0, "FAIL");
+        // A declared PDF counts without an extension, and fails when it is missing.
+        let report = "exports/p/deliverables/report";
+        assert_eq!(gate(&[(report, &good)], declared.clone()).0, "PASS");
+        assert_eq!(gate(&[(report, b"%PDF")], declared.clone()).0, "FAIL");
+        assert_eq!(gate(&[(index, &good)], declared).0, "FAIL");
+    }
+
+    #[test]
+    fn pdf_gate_is_not_applicable_only_without_pdfs_or_when_disabled() {
+        let index: (&str, &[u8]) = ("exports/p/deliverables/index.pdf", b"%PDF");
+        let attachment: (&str, &[u8]) = ("exports/p/attachments/input.pdf", b"%PDF");
+        let none = || serde_json::json!([]);
+
+        let (result, message) = pdf_gate(&[attachment], none(), true.into());
+        assert_eq!(result, "NOT_APPLICABLE");
+        assert_eq!(message, "no PDF deliverables");
+        assert_eq!(pdf_gate(&[index], none(), false.into()).0, "NOT_APPLICABLE");
+        assert_eq!(pdf_gate(&[index], none(), Value::Null).0, "FAIL");
     }
 
     #[test]
@@ -977,6 +1103,7 @@ mod tests {
                 &summary,
                 &registry,
                 policy,
+                ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),
                 ("PASS".to_string(), "test".to_string()),

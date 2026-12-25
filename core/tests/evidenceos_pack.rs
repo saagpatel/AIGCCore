@@ -48,6 +48,11 @@ fn evidenceos_bundle_validates_and_is_deterministic() {
 
     let eval = EvalRunner::new_v3().unwrap();
     let gates = eval.run_all_for_bundle(&zip_1, PolicyMode::STRICT).unwrap();
+    let pdf_gate = gates
+        .iter()
+        .find(|gate| gate.gate_id == "DETERMINISM.PDF_CAPABLE_V1")
+        .unwrap();
+    assert_eq!(pdf_gate.result, "PASS", "{}", pdf_gate.message);
     let report = eval
         .report_from_results(&gates, PolicyMode::STRICT, &inputs_1.pack_id)
         .unwrap();
@@ -569,7 +574,7 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
             policy_mode: PolicyMode::STRICT,
             determinism: DeterminismPolicy {
                 enabled: true,
-                pdf_determinism_enabled: false,
+                pdf_determinism_enabled: true,
             },
             export_profile: ExportProfile {
                 inputs: InputExportProfile::HASH_ONLY,
