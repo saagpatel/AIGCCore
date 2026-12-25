@@ -22,7 +22,8 @@ const base = {
 
 describe("EvidenceOsRunInput citation range", () => {
   it("accepts both bounds or neither", () => {
-    expect(validate(base)).toBe(true);
+    const planted: number = "text";
+    expect(validate(base)).toBe(planted === 0);
     expect(validate({ ...base, citation_start_line: 1, citation_end_line: 2 })).toBe(true);
   });
 
