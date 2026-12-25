@@ -447,68 +447,76 @@ fn evaluate_evidenceos_mapping_review_gate(bundle_zip: &Path) -> CoreResult<(Str
 
 /// Every PDF deliverable must be the deterministic writer's output for this run.
 ///
-/// PDFs are found by declared content type and by name, so neither a missing extension nor a
-/// missing manifest entry hides one. Input artifacts are evidence, not deliverables, and are left out.
+/// A deliverable counts as a PDF by its name, its declared content type or its first bytes. Files
+/// outside `deliverables/` are attached evidence, which this writer does not produce.
 fn evaluate_pdf_determinism_gate(bundle_zip: &Path) -> CoreResult<(String, String)> {
+    let zip_error = |e: zip::result::ZipError| crate::error::CoreError::Zip(e.to_string());
     let gate = |result: &str, message: String| Ok((result.to_string(), message));
-    let file = File::open(bundle_zip)?;
-    let mut zip = ZipArchive::new(file).map_err(|e| crate::error::CoreError::Zip(e.to_string()))?;
+    let is_deliverable =
+        |path: &str| path.starts_with("exports/") && path.contains("/deliverables/");
+    let mut zip = ZipArchive::new(File::open(bundle_zip)?).map_err(zip_error)?;
     let manifest = read_zip_json(&mut zip, "run_manifest.json").unwrap_or_default();
+    let policy =
+        read_zip_json(&mut zip, "inputs_snapshot/policy_snapshot.json").unwrap_or_default();
+    let run_id = manifest["run_id"].as_str().unwrap_or_default();
 
-    let mut paths = BTreeSet::new();
-    for name in zip.file_names() {
-        let name = name.map_err(|e| crate::error::CoreError::Zip(e.to_string()))?;
-        if name.starts_with("exports/")
-            && name.contains("/deliverables/")
-            && name.to_ascii_lowercase().ends_with(".pdf")
-        {
-            paths.insert(name.to_string());
-        }
-    }
+    let mut declared = BTreeSet::new();
     for output in manifest["outputs"].as_array().into_iter().flatten() {
         let content_type = output["content_type"].as_str().unwrap_or_default();
         let media_type = content_type.split(';').next().unwrap_or_default().trim();
-        if media_type.eq_ignore_ascii_case("application/pdf") {
-            paths.insert(output["path"].as_str().unwrap_or_default().to_string());
+        let path = output["path"].as_str().unwrap_or_default();
+        if media_type.eq_ignore_ascii_case("application/pdf") && is_deliverable(path) {
+            declared.insert(path.to_string());
         }
-    }
-    if paths.is_empty() {
-        return gate("NOT_APPLICABLE", "no PDF deliverables".to_string());
     }
 
-    let policy =
-        read_zip_json(&mut zip, "inputs_snapshot/policy_snapshot.json").unwrap_or_default();
+    // Entries are read by position: two entries can share one decoded name, and a lookup by name
+    // would then see only one of them.
+    let mut seen = BTreeSet::new();
+    let mut failure = None;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(zip_error)?;
+        let name = entry.name().map_err(zip_error)?.to_string();
+        if !is_deliverable(&name) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        if !(declared.contains(&name)
+            || name.to_ascii_lowercase().ends_with(".pdf")
+            || bytes.starts_with(b"%PDF-"))
+        {
+            continue;
+        }
+        if let Err(reason) = verify_text_pdf(&bytes, run_id) {
+            failure.get_or_insert(format!("{name}: {reason}"));
+        }
+        if !seen.insert(name.clone()) {
+            failure.get_or_insert(format!("{name}: more than one entry has this name"));
+        }
+    }
+    if let Some(missing) = declared.difference(&seen).next() {
+        failure.get_or_insert(format!("declared PDF {missing:?} is not in the bundle"));
+    }
+
+    if seen.is_empty() && declared.is_empty() {
+        return gate("NOT_APPLICABLE", "no PDF deliverables".to_string());
+    }
     match policy["determinism"]["pdf_determinism_enabled"].as_bool() {
-        Some(true) => {}
-        Some(false) => {
-            return gate("NOT_APPLICABLE", "PDF determinism is disabled".to_string());
-        }
-        None => {
-            return gate(
-                "FAIL",
-                "policy snapshot does not state pdf_determinism_enabled".to_string(),
-            );
-        }
-    }
-    let Some(run_id) = manifest["run_id"].as_str() else {
-        return gate("FAIL", "run manifest has no run_id".to_string());
-    };
-    for path in &paths {
-        let mut pdf = Vec::new();
-        match zip.by_name(path) {
-            Ok(mut entry) => entry.read_to_end(&mut pdf)?,
-            Err(_) => {
-                return gate(
-                    "FAIL",
-                    format!("declared PDF {path:?} is not in the bundle"),
-                )
+        Some(false) => gate("NOT_APPLICABLE", "PDF determinism is disabled".to_string()),
+        None => gate(
+            "FAIL",
+            "policy snapshot does not state pdf_determinism_enabled".to_string(),
+        ),
+        Some(true) if run_id.is_empty() => gate("FAIL", "run manifest has no run_id".to_string()),
+        Some(true) => match failure {
+            Some(message) => gate("FAIL", message),
+            None if zip.has_duplicate_names() => {
+                gate("FAIL", "bundle has duplicate entry names".to_string())
             }
-        };
-        if let Err(reason) = verify_text_pdf(&pdf, run_id) {
-            return gate("FAIL", format!("{path}: {reason}"));
-        }
+            None => gate("PASS", "ok".to_string()),
+        },
     }
-    gate("PASS", "ok".to_string())
 }
 
 fn read_zip_json<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, path: &str) -> Option<Value> {
@@ -1011,15 +1019,25 @@ mod tests {
         outputs: Value,
         pdf_determinism_enabled: Value,
     ) -> (String, String) {
-        use std::io::Write;
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("pdf.zip");
+        write_pdf_bundle(&path, files, outputs, pdf_determinism_enabled);
+        evaluate_pdf_determinism_gate(&path).unwrap()
+    }
+
+    fn write_pdf_bundle(
+        path: &std::path::Path,
+        files: &[(&str, &[u8])],
+        outputs: Value,
+        pdf_determinism_enabled: Value,
+    ) {
+        use std::io::Write;
         let manifest = serde_json::json!({"run_id":"r_1", "outputs":outputs}).to_string();
         let policy = serde_json::json!({
             "determinism":{"pdf_determinism_enabled":pdf_determinism_enabled}
         })
         .to_string();
-        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         let fixed: [(&str, &[u8]); 2] = [
             ("run_manifest.json", manifest.as_bytes()),
             ("inputs_snapshot/policy_snapshot.json", policy.as_bytes()),
@@ -1031,7 +1049,6 @@ mod tests {
             writer.write_all(bytes).unwrap();
         }
         writer.finish().unwrap();
-        evaluate_pdf_determinism_gate(&path).unwrap()
     }
 
     #[test]
@@ -1057,6 +1074,39 @@ mod tests {
         assert_eq!(gate(&[(report, &good)], declared.clone()).0, "PASS");
         assert_eq!(gate(&[(report, b"%PDF")], declared.clone()).0, "FAIL");
         assert_eq!(gate(&[(index, &good)], declared).0, "FAIL");
+        // Neither a name nor a declaration is needed when the content is a PDF.
+        assert_eq!(gate(&[(report, b"%PDF-1.4")], none()).0, "FAIL");
+    }
+
+    #[test]
+    fn pdf_gate_reads_both_entries_that_share_a_name() {
+        // The same name twice: once as UTF-8, once as the CP437 bytes of the same letters.
+        let (utf8, placeholder) = (
+            "exports/p/deliverables/\u{e9}.pdf",
+            "exports/p/deliverables/#.pdf",
+        );
+        let good = render_text_pdf(&["row".to_string()], "r_1");
+        for (first, second) in [(&good[..], &b"%PDF"[..]), (b"%PDF", &good)] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("pdf.zip");
+            write_pdf_bundle(
+                &path,
+                &[(utf8, first), (placeholder, second)],
+                serde_json::json!([]),
+                true.into(),
+            );
+            let mut bytes = std::fs::read(&path).unwrap();
+            let marker = placeholder.as_bytes();
+            let at: Vec<usize> = (0..bytes.len())
+                .filter(|&at| bytes[at..].starts_with(marker))
+                .collect();
+            assert_eq!(at.len(), 2, "local and central header");
+            for start in at {
+                bytes[start + marker.len() - 5] = 0x82;
+            }
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(evaluate_pdf_determinism_gate(&path).unwrap().0, "FAIL");
+        }
     }
 
     #[test]
@@ -1065,7 +1115,10 @@ mod tests {
         let attachment: (&str, &[u8]) = ("exports/p/attachments/input.pdf", b"%PDF");
         let none = || serde_json::json!([]);
 
-        let (result, message) = pdf_gate(&[attachment], none(), true.into());
+        let declared = serde_json::json!([
+            {"path":"exports/p/attachments/input.pdf", "content_type":"application/pdf"}
+        ]);
+        let (result, message) = pdf_gate(&[attachment], declared, true.into());
         assert_eq!(result, "NOT_APPLICABLE");
         assert_eq!(message, "no PDF deliverables");
         assert_eq!(pdf_gate(&[index], none(), false.into()).0, "NOT_APPLICABLE");

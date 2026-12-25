@@ -14,6 +14,15 @@ const LEADING: usize = 14;
 const LINES_PER_PAGE: usize = 50;
 /// 94 glyphs of 5.4 points fill 507.6 of the 512 points between the margins.
 const COLUMNS: usize = 94;
+/// WinAnsiEncoding from 0x80 to 0x9f; `None` where the encoding has no character. From 0xa0 to
+/// 0xff its codes equal the Unicode code points.
+#[rustfmt::skip]
+const WIN_ANSI_80_9F: [Option<char>; 32] = [
+    Some('€'), None,      Some('‚'), Some('ƒ'), Some('„'), Some('…'), Some('†'), Some('‡'),
+    Some('ˆ'), Some('‰'), Some('Š'), Some('‹'), Some('Œ'), None,      Some('Ž'), None,
+    None,      Some('‘'), Some('’'), Some('“'), Some('”'), Some('•'), Some('–'), Some('—'),
+    Some('˜'), Some('™'), Some('š'), Some('›'), Some('œ'), None,      Some('ž'), Some('Ÿ'),
+];
 const CONTINUATION: &str = "  ";
 /// Objects before the first page: catalog, page tree, font, document information.
 const FIXED_OBJECTS: usize = 4;
@@ -55,12 +64,15 @@ pub fn verify_text_pdf(pdf: &[u8], run_id: &str) -> Result<(), String> {
 
 /// One string-literal token per input character, with the number of glyphs it shows.
 fn encode(c: char) -> (String, usize) {
+    // Written as octal to keep the file ASCII.
+    if let Some(index) = WIN_ANSI_80_9F.iter().position(|known| *known == Some(c)) {
+        return (format!("\\{:03o}", 0x80 + index), 1);
+    }
     match c {
         '\\' | '(' | ')' => (format!("\\{c}"), 1),
         ' '..='~' => (c.to_string(), 1),
-        // The same code points in WinAnsiEncoding, written as octal to keep the file ASCII.
         '\u{a0}'..='\u{ff}' => (format!("\\{:03o}", c as u32), 1),
-        // The font has no glyph: show the code point instead of dropping or garbling it.
+        // Not in WinAnsiEncoding: show the code point instead of dropping or garbling it.
         _ => {
             let code = format!("[U+{:04X}]", c as u32);
             let width = code.len();
@@ -91,7 +103,7 @@ fn glyph_count(literal: &str) -> Option<usize> {
     while let Some(c) = rest.chars().next() {
         let length = match c {
             '\\' => match rest.get(1..4).map(|code| u8::from_str_radix(code, 8)) {
-                Some(Ok(code)) if code >= 0xa0 => 4,
+                Some(Ok(code)) if is_win_ansi_high(code) => 4,
                 _ if rest[1..].starts_with(['\\', '(', ')']) => 2,
                 _ => return None,
             },
@@ -103,6 +115,14 @@ fn glyph_count(literal: &str) -> Option<usize> {
         count += 1;
     }
     Some(count)
+}
+
+fn is_win_ansi_high(code: u8) -> bool {
+    match code {
+        0..=0x7f => false,
+        0x80..=0x9f => WIN_ANSI_80_9F[usize::from(code - 0x80)].is_some(),
+        0xa0..=0xff => true,
+    }
 }
 
 fn assemble(encoded_lines: &[String], run_id: &str) -> Vec<u8> {
@@ -182,6 +202,19 @@ mod tests {
     }
 
     #[test]
+    fn shows_common_punctuation_as_one_glyph() {
+        assert_eq!(
+            wrap("\u{2019}\u{2013}\u{20ac}\u{178}"),
+            ["\\222\\226\\200\\237"]
+        );
+        let every: String = super::WIN_ANSI_80_9F.iter().flatten().collect();
+        assert_eq!(every.chars().count(), 27);
+        assert_eq!(super::glyph_count(&wrap(&every)[0]), Some(27));
+        let pdf = render_text_pdf(&[every], "r_1");
+        assert_eq!(verify_text_pdf(&pdf, "r_1"), Ok(()));
+    }
+
+    #[test]
     fn refuses_a_changed_date_font_id_or_page() {
         let text = String::from_utf8(render_text_pdf(&lines(80), "r_1")).unwrap();
         for (from, to) in [
@@ -210,7 +243,14 @@ mod tests {
 
     #[test]
     fn refuses_commands_hidden_in_a_line() {
-        for line in ["a) Tj 0 -900 Td (b", "a\\", "a\\n", "a\\101", "a\tb"] {
+        for line in [
+            "a) Tj 0 -900 Td (b",
+            "a\\",
+            "a\\n",
+            "a\\101",
+            "a\\201",
+            "a\tb",
+        ] {
             let pdf = super::assemble(&[line.to_string()], "r_1");
             let error = verify_text_pdf(&pdf, "r_1").unwrap_err();
             assert!(error.contains("cannot produce"), "{line:?}: {error}");
