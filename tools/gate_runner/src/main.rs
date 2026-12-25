@@ -7,7 +7,9 @@ use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
-use aigc_core::evidenceos::text_lines::{text_line_locator, TEXT_LINE_RANGE_V1};
+use aigc_core::evidenceos::text_lines::{
+    normalized_text_sha256, text_line_locator, TEXT_LINE_RANGE_V1,
+};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::allowlist::AllowlistEntry;
 use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
@@ -312,7 +314,7 @@ fn make_self_audit_inputs(bundle_root: &Path, policy_mode: PolicyMode) -> Eviden
                 "output_path": deliverable_rel,
                 "output_claim_locator": {
                     "locator_type": "TEXT_LINE_RANGE_V1",
-                    "locator": { "start_line": 1, "end_line": 2, "text_sha256": sha256_hex(b"This is a claim.\n") }
+                    "locator": { "start_line": 1, "end_line": 2, "text_sha256": normalized_text_sha256(&String::from_utf8_lossy(&deliverable_md)) }
                 },
                 "citations": [
                     { "citation_index": 0, "artifact_id": artifact_id, "locator_type": "PDF_TEXT_SPAN_V1", "locator": { "page_index": 0, "start_char": 0, "end_char": 12, "text_sha256": sha256_hex(b"hello evidence") } }

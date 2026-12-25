@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The export records only the program's file name, and the `EXPORT_COMPLETED` audit line only the archive's file name, instead of full paths. A misspelled control family and a citation of only blank lines are refused.
 - A claim over pasted text is cited by `TEXT_LINE_RANGE_V1` with real line numbers and the hash of the normalized text, not a placeholder PDF span.
 - The evidence index PDF shows every row: it starts new pages and wraps long rows instead of running off the page, and shows characters outside the PDF font encoding (WinAnsi) as code points. `DETERMINISM.PDF_CAPABLE_V1` now reads the PDFs in a bundle instead of always reporting "not applicable".
+- A claim's place in `evidence_narrative.md` carries the hash of the whole normalized narrative, as the lock addendum asks, not of the claim text alone, and a lone `\r` in a claim no longer shifts the line numbers behind it. Development packs carry the old hash.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.
