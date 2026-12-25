@@ -26,7 +26,7 @@ plan and closure criteria live in [`docs/openssf-best-practices.md`](docs/openss
 
 - Rust **1.97.1**, pinned in `rust-toolchain.toml` with rustfmt and Clippy
   (install [rustup](https://rustup.rs); Cargo selects the pin automatically).
-- Node.js **26.11.1**, pinned in `.node-version`; the supported major is 26.
+- Node.js **26**, named in `.node-version`.
 - pnpm **11.28.5**, pinned by `packageManager` in `package.json`.
 - Make and the [Tauri platform prerequisites](https://tauri.app/start/prerequisites/)
   for macOS, Windows, or Linux. On Windows, run Make with a POSIX shell available.

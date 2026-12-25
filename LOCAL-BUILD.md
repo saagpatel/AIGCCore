@@ -4,7 +4,7 @@ This is the operator path for reproducible local setup, bounded development, ver
 
 ## Bootstrap
 
-Use Node 26.11.1 and pnpm 11.28.5, pinned by `.node-version` and
+Use Node 26 and pnpm 11.28.5, named by `.node-version` and
 `package.json`, with the repository's Rust toolchain, then install the frozen
 dependency graph:
 
