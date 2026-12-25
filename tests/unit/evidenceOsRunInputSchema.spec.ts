@@ -26,6 +26,10 @@ describe("EvidenceOsRunInput citation range", () => {
     expect(validate({ ...base, citation_start_line: 1, citation_end_line: 2 })).toBe(true);
   });
 
+  it("accepts the example that the contract itself gives", () => {
+    expect(validate(contract.components.schemas.EvidenceOsRunInput.example)).toBe(true);
+  });
+
   it("refuses either bound on its own", () => {
     expect(validate({ ...base, citation_start_line: 1 })).toBe(false);
     expect(validate({ ...base, citation_end_line: 2 })).toBe(false);
@@ -33,5 +37,15 @@ describe("EvidenceOsRunInput citation range", () => {
 
   it("refuses a bound below 1", () => {
     expect(validate({ ...base, citation_start_line: 0, citation_end_line: 1 })).toBe(false);
+  });
+
+  // The command refuses the same values when it reads its JSON input.
+  it.each([null, "1", 1.5, -2])("refuses %j as a bound, on either side", (bound) => {
+    expect(validate({ ...base, citation_start_line: bound, citation_end_line: 2 })).toBe(false);
+    expect(validate({ ...base, citation_start_line: 1, citation_end_line: bound })).toBe(false);
+  });
+
+  it("refuses a null artifact hash", () => {
+    expect(validate({ ...base, artifact_sha256: null })).toBe(false);
   });
 });
