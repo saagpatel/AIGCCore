@@ -83,6 +83,19 @@ pub(crate) fn generate_evidenceos_bundle(
                 "allowlist_count":network_policy.allowlist.len()
             }),
         ),
+        // Text from the form has no file behind it, so there is no path to record.
+        (
+            "ARTIFACT_INGESTED",
+            Actor::System,
+            json!({
+                "artifact_id": artifact_id,
+                "artifact_sha256": artifact_sha,
+                "content_type": "text/plain",
+                "size_bytes": artifact_bytes.len(),
+                "origin_path": null,
+                "ingest_transformations": []
+            }),
+        ),
     ];
     for (event_type, actor, details) in events {
         audit
