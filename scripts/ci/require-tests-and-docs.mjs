@@ -115,8 +115,9 @@ const patchBetween = (git, before, after) =>
 
 const blank = (text) => text.replace(/[^\n]/g, " ");
 
-// The source with its comments blanked out. Lines and places stay where they were.
-function withoutComments(source) {
+// The source with its comments blanked out. Lines and places stay where they were, unless each text
+// is to be spelled in hex, so that no word and no white space in it can be taken for code.
+function withoutComments(source, spellTexts = false) {
   const tokens =
     /\/\*|\/\/[^\n]*|\b(?:br|cr|r)(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\(?:u\{[\da-fA-F_]+\}|x[\da-fA-F]{2}|[^\n])|[^'\\\n])'/gs;
   const blockMarkers = /\/\*|\*\//g;
@@ -124,7 +125,13 @@ function withoutComments(source) {
   let at = 0;
   let match;
   while ((match = tokens.exec(source))) {
-    if (!match[0].startsWith("/")) continue;
+    if (!match[0].startsWith("/")) {
+      if (spellTexts) {
+        code += `${source.slice(at, match.index)}"${Buffer.from(match[0]).toString("hex")}"`;
+        at = tokens.lastIndex;
+      }
+      continue;
+    }
     let end = tokens.lastIndex;
     if (match[0] === "/*") {
       // Rust comments can stand inside each other.
@@ -193,7 +200,7 @@ const moduleOf = (file) => file.replace(/(\/mod)?\.rs$/, "");
 function droppedModules(git, before, after, file) {
   const item = /(?:#\s*\[[^\]]*\]\s*)*(?:\bpub(?:\([^)]*\))?\s+)?\b(?:mod\s+(\w+)|use\s[^;]*)\s*;/g;
   const [old, now] = [before, after].map((blob) => {
-    const code = withoutComments(git("cat-file", "blob", blob));
+    const code = withoutComments(git("cat-file", "blob", blob), true);
     const names = [...code.matchAll(item)].map(([text, name]) => ({ text: bare(text), name }));
     return { names, rest: bare(code.replace(item, "")) };
   });

@@ -522,6 +522,24 @@ test("a module may go together with its test and the lines that named it", () =>
     ),
     missingTests,
   );
+  // What a text says is no line that names a module, and its white space counts.
+  const says = (text) => `${rest}fn ask() -> &'static str {\n    "${text}"\n}\n`;
+  for (const [then, now] of [
+    ["Please use old;", "Please "],
+    ["mod old;", ""],
+    ["a b", "ab"],
+  ]) {
+    assert.deepEqual(
+      between({ [LIB]: `mod old;\n${says(then)}`, ...old, ...itsTest }, { [LIB]: says(now) }),
+      missingTests,
+      then,
+    );
+  }
+  const same = says("Please use old;");
+  assert.deepEqual(
+    between({ [LIB]: `mod old;\n${same}`, ...old, ...itsTest }, { [LIB]: same }),
+    [],
+  );
   // An attribute alone is not a line that names a module.
   assert.deepEqual(
     between({ [LIB]: `#[cfg(unix)]\n${rest}`, ...old, ...itsTest }, { [LIB]: rest }),
