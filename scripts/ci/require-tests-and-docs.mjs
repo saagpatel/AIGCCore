@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const runGit = (...args) => execFileSync("git", args, { encoding: "utf8" });
 
@@ -100,12 +101,8 @@ function* rustTestRanges(source) {
   }
 }
 
-function hasInlineRustUpdate(git, before, after, added) {
-  const source = git("cat-file", "blob", after);
-  const tests = [...rustTestRanges(source)];
-  if (tests.length === 0 || added) return tests.length > 0;
-
-  const patch = git(
+const patchBetween = (git, before, after) =>
+  git(
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -115,17 +112,50 @@ function hasInlineRustUpdate(git, before, after, added) {
     before,
     after,
   );
+
+// A blank line or a line that is only a comment tests nothing.
+const saysNothing = (line) => /^\s*(\/\/.*)?$/.test(line);
+
+// True when a line that says something was added or changed inside one of the test ranges. In a
+// file under tests/ the whole file is such a range.
+function hasTestUpdate(git, before, after, added, wholeFile) {
+  const source = git("cat-file", "blob", after);
+  const tests = wholeFile ? [[0, source.length]] : [...rustTestRanges(source)];
+  const lines = source.split("\n");
+  if (added) return tests.length > 0 && !lines.every(saysNothing);
+  if (tests.length === 0) return false;
+
+  const patch = patchBetween(git, before, after);
   const lineStarts = [0, ...Array.from(source.matchAll(/\n/g), ({ index }) => index + 1)];
   const hunks = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm;
   for (const [, line, count = "1"] of patch.matchAll(hunks)) {
     // A zero-length HEAD range only removes lines.
     if (count === "0") continue;
-    const startLine = Number(line) - 1;
-    const start = lineStarts[startLine];
-    const end = lineStarts[startLine + Number(count)] ?? source.length;
-    if (tests.some(([testStart, testEnd]) => start < testEnd && end > testStart)) return true;
+    for (let at = Number(line) - 1; at < Number(line) - 1 + Number(count); at++) {
+      const start = lineStarts[at];
+      const end = lineStarts[at + 1] ?? source.length;
+      if (saysNothing(lines[at])) continue;
+      if (tests.some(([testStart, testEnd]) => start < testEnd && end > testStart)) return true;
+    }
   }
   return false;
+}
+
+// True when the edit does no more than take out lines that name a module, as in `mod old;` or
+// `pub use old::Thing;`. Any other removed line may be a check that somebody relies on.
+function onlyDropsModuleLines(git, before, after) {
+  const patch = patchBetween(git, before, after);
+  const changed = patch
+    .slice(patch.search(/^@@ /m))
+    .split("\n")
+    .filter((line) => /^[-+]/.test(line));
+  const names = /^\s*(pub(\([^)]*\))?\s+)?(mod\s+\w+|use\s[^;]*);\s*$/;
+  return (
+    changed.length > 0 &&
+    changed.every(
+      (line) => line[0] === "-" && (saysNothing(line.slice(1)) || names.test(line.slice(1))),
+    )
+  );
 }
 
 function rustChangesNeedTests(git, range) {
@@ -135,19 +165,31 @@ function rustChangesNeedTests(git, range) {
   const records = git("diff", "--raw", "--no-abbrev", "-z", ...find, range).split("\0");
   let rustChanged = false;
   let testsChanged = false;
-  for (let i = 0; i < records.length - 1;) {
+  // A module that goes together with its tests leaves nothing to test.
+  let modulesGone = false;
+  let testsGone = false;
+  let onlyRemoved = true;
+  for (let i = 0; i < records.length - 1; ) {
     const [, , before, after, status] = records[i++].split(" ");
     const from = records[i++];
     const file = /^[RC]/.test(status) ? records[i++] : from;
     // Either side of a move can be production, while a copy leaves its source as it was. Only the
     // destination can give test credit.
-    rustChanged ||= isRustProd(file) || (status.startsWith("R") && isRustProd(from));
+    const isProd = isRustProd(file) || (status.startsWith("R") && isRustProd(from));
+    rustChanged ||= isProd;
+    if (status === "D") {
+      modulesGone ||= isProd;
+      testsGone ||=
+        isRustTestFile(file) ||
+        (isProd && !rustTestRanges(git("cat-file", "blob", before)).next().done);
+    } else if (isProd) {
+      onlyRemoved &&= status === "M" && onlyDropsModuleLines(git, before, after);
+    }
     if (testsChanged || !/^[AMRC]/.test(status) || before === after) continue;
     testsChanged =
-      isRustTestFile(file) ||
-      (isRustProd(file) && hasInlineRustUpdate(git, before, after, status === "A"));
+      isRust(file) && hasTestUpdate(git, before, after, status === "A", isRustTestFile(file));
   }
-  return rustChanged && !testsChanged;
+  return rustChanged && !testsChanged && !(modulesGone && testsGone && onlyRemoved);
 }
 
 export function policyFailures(baseRef, git = runGit) {
@@ -170,12 +212,21 @@ export function policyFailures(baseRef, git = runGit) {
   return failures;
 }
 
+// After a push to main, origin/main is the pushed commit itself, and comparing the two compares
+// nothing. The commit that was there before the push is in the event.
+export function baseRefFor(env, exists = hasRef) {
+  if (env.GITHUB_BASE_REF) return `origin/${env.GITHUB_BASE_REF}`;
+  if (env.GITHUB_EVENT_NAME !== "push") return defaultBaseRef();
+  const { before } = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+  return exists(`${before}^{commit}`) ? before : "HEAD^";
+}
+
 if (import.meta.main) {
-  const baseRef = process.env.GITHUB_BASE_REF
-    ? `origin/${process.env.GITHUB_BASE_REF}`
-    : defaultBaseRef();
+  const baseRef = baseRefFor(process.env);
   const failures = policyFailures(baseRef);
   for (const failure of failures) console.error(failure);
   if (failures.length > 0) process.exit(1);
-  console.log("Policy checks passed.");
+  if (runGit("diff", "--name-only", `${baseRef}...HEAD`).trim() === "")
+    console.log(`Nothing differs from ${baseRef}, so there was nothing to check.`);
+  else console.log(`Policy checks passed against ${baseRef}.`);
 }

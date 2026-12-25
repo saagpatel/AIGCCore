@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { policyFailures } from "./require-tests-and-docs.mjs";
+import { baseRefFor, policyFailures } from "./require-tests-and-docs.mjs";
 
 const base = "origin/main";
 const range = `${base}...HEAD`;
@@ -31,7 +31,9 @@ mod tests {
 fn another_production_function() {}
 `;
 
-function check({ paths, raw, source = "", patch = "" }) {
+const oneLine = { source: "assert!(a());\n", patch: "@@ -1 +1 @@\n-old();\n+assert!(a());\n" };
+
+function check({ paths, raw, source = oneLine.source, patch = oneLine.patch }) {
   return policyFailures(base, (...args) => {
     if (args.includes("--name-only")) {
       assert.deepEqual(args, ["diff", "--name-only", range]);
@@ -43,7 +45,7 @@ function check({ paths, raw, source = "", patch = "" }) {
       return raw;
     }
     if (args[0] === "cat-file") {
-      assert.deepEqual(args, ["cat-file", "blob", after]);
+      assert.ok(args[1] === "blob" && [before, after].includes(args[2]), args.join(" "));
       return source;
     }
     assert.deepEqual(args, [
@@ -304,6 +306,7 @@ test("nothing in benches, examples or fuzz gives test credit", () => {
         paths: [...audit.paths, file],
         raw: `${audit.raw}:000000 100644 ${missing} ${after} A\0${file}\0`,
         source,
+        patch: "",
       }),
       missingTests,
     );
@@ -342,6 +345,24 @@ test("real git: an unchanged copy of a test gives no credit, an edited copy does
     write("core/tests/two.rs", testFile.replace("assert_eq!(3, 3)", "assert_eq!(3, 4 - 1)"));
     git("commit", "-q", "-a", "-m", "edit the copy");
     assert.deepEqual(policyFailures("main", git), []);
+
+    git("switch", "-q", "-c", "blank", "main");
+    write("core/src/lib.rs", "pub fn a() -> i32 { 2 }\n");
+    write("core/tests/one.rs", `${testFile}\n\n`);
+    git("commit", "-q", "-a", "-m", "blank line");
+    assert.deepEqual(policyFailures("main", git), missingTests);
+
+    git("switch", "-q", "-c", "with-module", "main");
+    write("core/src/lib.rs", "mod old;\npub fn a() -> i32 { 1 }\n");
+    write("core/src/old.rs", "pub fn old() {}\n");
+    write("core/tests/old.rs", "#[test]\nfn old() {}\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "add a module");
+    git("switch", "-q", "-c", "without-module");
+    write("core/src/lib.rs", "pub fn a() -> i32 { 1 }\n");
+    git("rm", "-q", "core/src/old.rs", "core/tests/old.rs");
+    git("commit", "-q", "-a", "-m", "remove the module");
+    assert.deepEqual(policyFailures("with-module", git), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -355,5 +376,69 @@ test("a comment inside a cfg predicate does not make it a test marker", () => {
   ]) {
     const source = `#[cfg(${predicate})]\nfn production() -> i32 {\n    2\n}\n`;
     assert.deepEqual(check({ ...audit, source, patch: "@@ -3,2 +3,2 @@\n" }), missingTests);
+  }
+});
+
+test("a blank line or a comment in a test file does not satisfy the Rust rule", () => {
+  const testFile = mod("core/tests/audit.rs");
+  const edit = (source, line) =>
+    check({
+      paths: [],
+      raw: mod(auditPath) + testFile,
+      source,
+      patch: `@@ -0,0 +${line} @@\n+${source.split("\n")[line - 1]}\n`,
+    });
+  const source = "\n// a note\n   \n#[test]\nfn t() { assert!(a()); }\n";
+  for (const line of [1, 2, 3]) assert.deepEqual(edit(source, line), missingTests, `line ${line}`);
+  assert.deepEqual(edit(source, 5), []);
+  assert.deepEqual(
+    check({ ...audit, source: inlineTests.replace("    #[test]", "\n"), patch: "@@ -4,0 +5 @@\n" }),
+    missingTests,
+  );
+  const added = `${audit.raw}:000000 100644 ${missing} ${after} A\0core/tests/new.rs\0`;
+  assert.deepEqual(check({ paths: [], raw: added, source: "// later\n\n" }), missingTests);
+});
+
+test("a module may go together with its test, and the line that named it", () => {
+  const module = del("core/src/old.rs");
+  const itsTest = del("core/tests/old.rs");
+  const with_ = (patch, ...records) => check({ paths: [], raw: records.join(""), patch });
+  const named = "@@ -3,2 +2,0 @@\n-pub mod old;\n-pub use old::{A, B};\n";
+  assert.deepEqual(run(module, itsTest), []);
+  assert.deepEqual(with_(named, module, itsTest, mod("core/src/lib.rs")), []);
+  // The tests can stand in the module itself.
+  assert.deepEqual(check({ paths: [], raw: module, source: inlineTests }), []);
+
+  assert.deepEqual(run(module), missingTests, "no test went with it");
+  assert.deepEqual(run(mod(auditPath), itsTest), missingTests, "no module went");
+  for (const other of [
+    "@@ -9 +8,0 @@\n-    if !allowed { return; }\n",
+    "@@ -3 +2,0 @@\n-pub mod old;\n--- x;\n",
+    "@@ -3 +3 @@\n-pub mod old;\n+pub mod new;\n",
+    "",
+  ]) {
+    const changed = with_(other, module, itsTest, mod("core/src/lib.rs"));
+    assert.deepEqual(changed, missingTests, other);
+  }
+  assert.deepEqual(run(module, itsTest, mod("core/src/new.rs", "A", missing)), missingTests);
+});
+
+test("a push is compared with the commit before it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rule-"));
+  try {
+    const event = join(dir, "event.json");
+    writeFileSync(event, JSON.stringify({ before }));
+    const push = { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event };
+    assert.equal(
+      baseRefFor(push, (ref) => ref === `${before}^{commit}`),
+      before,
+    );
+    assert.equal(
+      baseRefFor(push, () => false),
+      "HEAD^",
+    );
+    assert.equal(baseRefFor({ ...push, GITHUB_BASE_REF: "main" }), "origin/main");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
