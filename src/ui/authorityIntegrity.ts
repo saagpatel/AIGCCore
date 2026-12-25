@@ -18,3 +18,13 @@ export function probeAuthorityIntegrityAdapter(
   const request = authorityIntegrityInvokeRequest(endpoint);
   return invoke<AuthorityIntegrityProbeResult>(request.command, request.body);
 }
+
+export function plantedUncovered(value: number): string {
+  if (value > 10) {
+    return "large";
+  }
+  if (value > 5) {
+    return "medium";
+  }
+  return "small";
+}
