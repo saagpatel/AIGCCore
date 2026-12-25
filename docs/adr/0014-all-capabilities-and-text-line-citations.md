@@ -15,7 +15,7 @@ Two parts of an EvidenceOS export said more, or less, than they showed.
 
 `pack_version` for the EvidenceOS pack is `1.1.0`. `bundle_version` stays `1.1.0` (ADR 0012); the two numbers are separate.
 
-- An empty `enabled_capabilities` list reaches the control library and means all six capabilities. The export command no longer narrows it.
+- An empty `enabled_capabilities` list reaches the control library and means all six capabilities. The export command no longer narrows it. The desktop form sends all six names for ALL so the request states what it covers.
 - A claim over pasted text is cited as `TEXT_LINE_RANGE_V1` with `start_line`, `end_line` and `text_sha256`.
   - Lines are 1-based and inclusive.
   - Text is normalized by turning `\r\n` and lone `\r` into `\n`. Nothing is trimmed and no Unicode form is changed. A final line break does not start another line, so an empty text has no lines.
