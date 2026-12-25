@@ -53,8 +53,11 @@ runs `pnpm gate:all`, unit coverage, and diff coverage; its Python 3.12/hash-pin
 diff-cover prerequisites are defined there. Keep those gates intact when reporting
 only a focused local check.
 
-For changed UI behavior, install Chromium with `pnpm exec playwright install chromium`.
-On Linux, use `pnpm exec playwright install --with-deps chromium`, matching the
+For changed UI behavior, install Chromium with
+`PLAYWRIGHT_SKIP_BROWSER_GC=1 pnpm exec playwright install chromium`. The variable
+keeps Playwright from deleting browsers that other projects on your machine use.
+On Linux, use
+`PLAYWRIGHT_SKIP_BROWSER_GC=1 pnpm exec playwright install --with-deps chromium`, matching the
 [UI workflow](.github/workflows/ui-quality.yml), to install Chromium and its native
 system libraries. That Linux command can require administrator privileges and
 changes system packages; review those prerequisites before running it on a shared
