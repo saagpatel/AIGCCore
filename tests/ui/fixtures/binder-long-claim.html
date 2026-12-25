@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Layout fixture</title><style>
+:root{color-scheme:dark light;--bg:#0b0e14;--panel:#121826;--text:#e8eefc;--muted:#a7b3d1;--accent:#65d6ff;--warn:#ffd166;--lit:rgba(255,209,102,.28);--lit-edge:#ffd166;--border:rgba(255,255,255,.14)}
+@media (prefers-color-scheme:light){:root{--bg:#f6f8fc;--panel:#fff;--text:#111827;--muted:#4b5563;--accent:#0b5cad;--warn:#8a5a00;--lit:rgba(255,196,0,.35);--lit-edge:#a86b00;--border:rgba(0,0,0,.18)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+header{padding:16px 20px;border-bottom:1px solid var(--border);background:var(--panel)}
+h1{margin:0;font-size:1.25rem;color:var(--accent)}
+h2{font-size:1rem;margin:0 0 8px}
+.meta{color:var(--muted);font-size:.875rem;margin:4px 0}
+.layout{display:grid;grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:16px;padding:16px 20px;align-items:start}
+@media (max-width:760px){.layout{grid-template-columns:minmax(0,1fr)}}
+nav,main,section.claims,section.source,section.unsupported{min-width:0}
+ol.claims>li,ol.unsupported>li,.claim-link,.meta,h1,h2{overflow-wrap:anywhere}
+nav{position:sticky;top:0;max-height:100vh;overflow:auto;padding-right:4px}
+section.claims,section.source,section.unsupported{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:16px}
+ol.claims,ol.unsupported{margin:0;padding-left:1.4rem}
+ol.claims>li,ol.unsupported>li{margin:0 0 12px}
+ul.cites{margin:4px 0 0;padding-left:1.1rem;font-size:.875rem}
+a{color:var(--accent)}
+a:focus-visible{outline:3px solid var(--lit-edge);outline-offset:2px}
+.claim-link{font-weight:600}
+.empty{color:var(--muted);font-style:italic}
+.nosupport{color:var(--warn);font-size:.875rem}
+ol.lines{margin:8px 0 0;padding:0 0 0 3.2rem;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border:1px solid var(--border);border-radius:6px;overflow-x:auto}
+ol.lines>li{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 8px;min-height:1.55em;border-left:3px solid transparent}
+ol.lines>li::marker{color:var(--muted)}
+.anchor{display:inline;scroll-margin-top:5rem}
+body:has(#c-C0001-0:target) a[href="#c-C0001-0"]{outline:2px solid var(--lit-edge);outline-offset:2px}
+body:has(#c-C0001-0:target) #src-1 ol.lines>li:nth-child(n+2):nth-child(-n+3){background:var(--lit);border-left-color:var(--lit-edge)}
+</style></head><body>
+<header><h1>Layout fixture</h1><p class="meta">Evidence binder. Pack version 1.1.0. Run r_fixture. This page has no script and loads nothing from the network. Choose a claim to jump to the lines it cites. The bundle validator, not this page, checks that the cited lines still match the carried files.</p></header>
+<div class="layout">
+<nav aria-label="Claims"><section class="claims"><h2>Claims with support (1)</h2><ol class="claims"><li id="claim-C0001"><a class="claim-link" href="#c-C0001-0">Long and supported: unbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbroken</a><ul class="cites"><li><a href="#c-C0001-0">notes.md, lines 2 to 3</a></li></ul></li></ol></section><section class="unsupported"><h2>Claims with no support (1)</h2><ol class="unsupported"><li id="claim-U0001">Long and unsupported: unbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbrokenunbroken <span class="nosupport">No supporting lines attached.</span></li></ol></section></nav>
+<main aria-label="Sources"><section class="source" id="src-1" aria-labelledby="src-1-title"><h2 id="src-1-title">notes.md</h2><p class="meta">3 lines, 33 bytes. SHA-256 7e30068370e3cff508e3157d413b5efd1b279f188f9274b2ad4bc6ee5eb3d2ff</p><ol class="lines"><li>first line</li><li><a class="anchor" id="c-C0001-0" aria-hidden="true"></a>second line</li><li>third line</li></ol></section></main>
+</div>
+</body></html>

@@ -82,8 +82,10 @@ header{padding:16px 20px;border-bottom:1px solid var(--border);background:var(--
 h1{margin:0;font-size:1.25rem;color:var(--accent)}
 h2{font-size:1rem;margin:0 0 8px}
 .meta{color:var(--muted);font-size:.875rem;margin:4px 0}
-.layout{display:grid;grid-template-columns:minmax(260px,32%) 1fr;gap:16px;padding:16px 20px;align-items:start}
-@media (max-width:760px){.layout{grid-template-columns:1fr}}
+.layout{display:grid;grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:16px;padding:16px 20px;align-items:start}
+@media (max-width:760px){.layout{grid-template-columns:minmax(0,1fr)}}
+nav,main,section.claims,section.source,section.unsupported{min-width:0}
+ol.claims>li,ol.unsupported>li,.claim-link,.meta,h1,h2{overflow-wrap:anywhere}
 nav{position:sticky;top:0;max-height:100vh;overflow:auto;padding-right:4px}
 section.claims,section.source,section.unsupported{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:16px}
 ol.claims,ol.unsupported{margin:0;padding-left:1.4rem}
@@ -358,5 +360,52 @@ mod tests {
         assert!(html.contains("nth-child(n+2):nth-child(-n+3)"));
         assert_eq!(html.matches("<li><a class=\"anchor\"").count(), 1);
         assert!(!html.contains('\r'));
+    }
+    const FIXTURE: &str = "../../../tests/ui/fixtures/binder-long-claim.html";
+
+    /// The page the browser layout test opens. It holds a claim with no break
+    /// opportunity, which used to push the page 169 pixels off to the side at
+    /// 390 pixels wide. Run with UPDATE_BINDER_FIXTURE=1 to rewrite the file.
+    #[test]
+    fn the_layout_fixture_matches_the_renderer_and_the_columns_can_shrink() {
+        let long = "unbroken".repeat(24);
+        let sources = [SourceFileInput {
+            file_name: "notes.md".to_string(),
+            text: "first line\nsecond line\nthird line".to_string(),
+        }];
+        let claims = [
+            claim(
+                &format!("Long and supported: {long}"),
+                &[("notes.md", 2, 3)],
+            ),
+            claim(&format!("Long and unsupported: {long}"), &[]),
+        ];
+        let plan = plan_binder(&sources, &claims).unwrap();
+        let html = render_binder_html(&BinderView {
+            title: "Layout fixture",
+            pack_version: "1.1.0",
+            run_id: "r_fixture",
+            sources: &plan.sources,
+            supported: &plan.supported,
+            unsupported: &plan.unsupported,
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/evidenceos")
+            .join(FIXTURE);
+        if std::env::var("UPDATE_BINDER_FIXTURE").is_ok() {
+            std::fs::write(&path, &html).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("fixture exists"),
+            html,
+            "run with UPDATE_BINDER_FIXTURE=1 to refresh {FIXTURE}"
+        );
+        // Grid tracks and cards may shrink below their content, and long words wrap.
+        assert!(html.contains("grid-template-columns:minmax(0,32%) minmax(0,1fr)"));
+        assert!(
+            html.contains("@media (max-width:760px){.layout{grid-template-columns:minmax(0,1fr)}}")
+        );
+        assert!(html.contains("section.claims,section.source,section.unsupported{min-width:0}"));
+        assert!(html.contains(".claim-link,.meta,h1,h2{overflow-wrap:anywhere}"));
     }
 }
