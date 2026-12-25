@@ -128,6 +128,13 @@ jobs:
       - name: Setup pinned Rust
         run: rustup show active-toolchain
 
+      # Compiled packages only, never this repository's own code. Pull requests read what main saved.
+      - name: Reuse compiled packages
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Verify commands, Rust
         run: |
           grep '^cargo ' .codex/verify.commands > "$RUNNER_TEMP/verify.commands"
@@ -172,6 +179,13 @@ jobs:
       # rustup reads the channel and components from rust-toolchain.toml.
       - name: Setup pinned Rust
         run: rustup show active-toolchain
+
+      # Compiled packages only, never this repository's own code. Pull requests read what main saved.
+      - name: Reuse compiled packages
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Verify commands, desktop build
         run: |
