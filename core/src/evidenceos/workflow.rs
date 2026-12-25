@@ -4,7 +4,9 @@ use crate::policy::types::PolicyMode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::control_library::{controls_for_capabilities, ControlDefinition};
+use super::control_library::{
+    controls_for_capabilities, default_control_library, ControlDefinition,
+};
 use super::model::{EvidenceItem, NarrativeClaimInput};
 use super::narrative::render_narrative_markdown;
 use super::render::{
@@ -54,6 +56,19 @@ pub fn generate_evidenceos_artifacts(req: &EvidenceOsRequest) -> CoreResult<Evid
         .collect();
     evidence_items.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
 
+    let known_capabilities: Vec<String> = default_control_library()
+        .into_iter()
+        .map(|control| control.capability)
+        .collect();
+    if let Some(unknown) = req
+        .enabled_capabilities
+        .iter()
+        .find(|name| !known_capabilities.contains(name))
+    {
+        return Err(CoreError::EvidenceOsValidation(format!(
+            "unknown capability {unknown:?}; expected one of {known_capabilities:?}"
+        )));
+    }
     let controls = controls_for_capabilities(&req.enabled_capabilities);
     if controls.is_empty() {
         return Err(CoreError::EvidenceOsValidation(

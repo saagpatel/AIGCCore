@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Exporting with "ALL" capabilities now covers all six controls instead of Traceability alone, so the default form lists the controls with no evidence. The pack version is 1.1.0 (ADR 0014).
+- A claim over pasted text is cited by `TEXT_LINE_RANGE_V1` with real line numbers and the hash of the normalized text, not a placeholder PDF span.
 - Rotating a flat-layout vault no longer fails with "File name too long".
 - Audit appends are single writes, and opening a log takes a shared lock and never truncates.
 - ZIP validation bounds decompression by actual bytes read, not declared sizes.

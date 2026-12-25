@@ -23,6 +23,13 @@ pub(crate) struct EvidenceOsRunInput {
     pub(crate) artifact_tags_csv: String,
     pub(crate) control_families_csv: String,
     pub(crate) claim_text: String,
+    /// First cited line of `artifact_body` (1-based). Give both lines or
+    /// neither; with neither, the claim cites every line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) citation_start_line: Option<u64>,
+    /// Last cited line of `artifact_body` (1-based, inclusive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) citation_end_line: Option<u64>,
 }
 
 #[tauri::command]

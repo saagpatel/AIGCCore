@@ -7,6 +7,7 @@ use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, Ar
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
+use aigc_core::evidenceos::text_lines::{text_line_locator, whole_text_range, TEXT_LINE_RANGE_V1};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::network_snapshot::NetworkSnapshot;
 use aigc_core::policy::types::{InputExportProfile, PolicyMode};
@@ -29,6 +30,9 @@ pub(crate) fn generate_evidenceos_bundle(
     let artifact_bytes = input.artifact_body.as_bytes().to_vec();
     let artifact_sha = sha256_hex(&artifact_bytes);
     verify_declared_input_hash(input.artifact_sha256.as_deref(), &artifact_sha)?;
+    // Resolve the cited lines before anything is written, so a range that does
+    // not exist leaves no files behind.
+    let citation_locator = citation_locator_for(&input)?;
     let network_policy = NetworkSnapshot::offline_policy();
     let artifact_id = format!("a_ui_{}", &artifact_sha[..8]);
     let manifest_inputs_fingerprint =
@@ -36,7 +40,9 @@ pub(crate) fn generate_evidenceos_bundle(
     let run_id = format!("r_{}", &manifest_inputs_fingerprint[..32]);
     let vault_id = format!("v_local_{}", &manifest_inputs_fingerprint[..32]);
     let pack_id = "evidenceos".to_string();
-    let pack_version = "1.0.0".to_string();
+    // 1.1.0: "all capabilities" now means all six controls, and a citation names
+    // real lines of the cited text. Older packs used 1.0.0. See ADR 0014.
+    let pack_version = "1.1.0".to_string();
 
     let runtime_guard = RuntimeDirGuard::create()?;
     let runtime_dir = runtime_guard.path().to_path_buf();
@@ -95,11 +101,9 @@ pub(crate) fn generate_evidenceos_bundle(
 
     let tags = csv_to_vec(&input.artifact_tags_csv);
     let control_families = csv_to_vec(&input.control_families_csv);
-    let enabled_capabilities = if input.enabled_capabilities.is_empty() {
-        vec!["Traceability".to_string()]
-    } else {
-        input.enabled_capabilities.clone()
-    };
+    // An empty list reaches the control library, which reads it as all six
+    // capabilities. It is never narrowed to one control here.
+    let enabled_capabilities = input.enabled_capabilities.clone();
     let claim_text = if input.claim_text.trim().is_empty() {
         "EvidenceOS generated local artifacts under the declared offline policy; no model, adapter, vault encryption, or network traffic measurement was used."
             .to_string()
@@ -134,13 +138,8 @@ pub(crate) fn generate_evidenceos_bundle(
             text: claim_text,
             citations: vec![CitationInput {
                 artifact_id: artifact_id.clone(),
-                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
-                locator: json!({
-                    "page_index": 0,
-                    "start_char": 0,
-                    "end_char": 30,
-                    "text_sha256": artifact_sha
-                }),
+                locator_type: TEXT_LINE_RANGE_V1.to_string(),
+                locator: citation_locator,
             }],
         }],
     };
@@ -334,6 +333,22 @@ pub(crate) fn generate_evidenceos_bundle(
         encryption_at_rest: bundle_inputs.policy_snapshot.encryption_at_rest,
         model_used: bundle_inputs.model_snapshot.is_some(),
     })
+}
+
+/// The `TEXT_LINE_RANGE_V1` locator for the claim. With no range given, the
+/// claim cites every line of the pasted text. A range that is not in the text
+/// is refused.
+fn citation_locator_for(input: &EvidenceOsRunInput) -> Result<serde_json::Value, String> {
+    let (start_line, end_line) = match (input.citation_start_line, input.citation_end_line) {
+        (None, None) => whole_text_range(&input.artifact_body).map_err(|e| e.to_string())?,
+        (Some(start), Some(end)) => (start, end),
+        _ => {
+            return Err(
+                "citation_start_line and citation_end_line must be given together".to_string(),
+            )
+        }
+    };
+    text_line_locator(&input.artifact_body, start_line, end_line).map_err(|e| e.to_string())
 }
 
 fn verify_declared_input_hash(declared: Option<&str>, actual: &str) -> Result<(), String> {
@@ -679,6 +694,8 @@ mod tests {
             artifact_tags_csv: "TEST".to_string(),
             control_families_csv: "Traceability".to_string(),
             claim_text: "Mode check.".to_string(),
+            citation_start_line: None,
+            citation_end_line: None,
         })
         .expect("export completes");
         let mode = fs::metadata(&result.bundle_path)
@@ -700,6 +717,8 @@ mod tests {
             artifact_tags_csv: "TEST".to_string(),
             control_families_csv: "Traceability".to_string(),
             claim_text: "The controlled bundle path was exercised.".to_string(),
+            citation_start_line: None,
+            citation_end_line: None,
         })
         .expect("controlled EvidenceOS export should complete");
         assert!(std::path::Path::new(&result.bundle_path).is_file());
@@ -806,5 +825,175 @@ mod tests {
 
         assert!(std::path::Path::new(&result.bundle_path).is_file());
         fs::remove_file(&result.bundle_path).unwrap();
+    }
+    fn default_form_input() -> EvidenceOsRunInput {
+        // What the form holds before anyone edits it.
+        EvidenceOsRunInput {
+            enabled_capabilities: vec![],
+            artifact_title: "Network policy evidence".to_string(),
+            artifact_body: "Policy snapshot for an offline EvidenceOS export; no model, adapter, or vault was used."
+                .to_string(),
+            artifact_sha256: None,
+            artifact_tags_csv: "OPS,NETWORK".to_string(),
+            control_families_csv: "Auditability,NetworkGovernance,Traceability".to_string(),
+            claim_text: "Offline network posture is declared by policy; no runtime traffic was measured."
+                .to_string(),
+            citation_start_line: None,
+            citation_end_line: None,
+        }
+    }
+
+    fn read_zip_text(bundle_path: &str, entry_name: &str) -> String {
+        let file = fs::File::open(bundle_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut entry = archive.by_name(entry_name).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+        text
+    }
+
+    const ALL_SIX: [&str; 6] = [
+        "Access Control",
+        "Auditability",
+        "Data Protection",
+        "Network Governance",
+        "Model Governance",
+        "Traceability",
+    ];
+
+    #[test]
+    fn default_form_export_lists_the_three_controls_with_no_evidence() {
+        let expected = vec![
+            "CTRL-AC-001".to_string(),
+            "CTRL-DP-001".to_string(),
+            "CTRL-MG-001".to_string(),
+        ];
+        // The form sends all six names; an empty list from an older caller means the same.
+        for capabilities in [
+            ALL_SIX
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>(),
+            vec![],
+        ] {
+            let mut input = default_form_input();
+            input.enabled_capabilities = capabilities;
+            let result = generate_evidenceos_bundle(input).expect("export completes");
+            assert_eq!(result.missing_control_ids, expected);
+            let checklist = read_zip_text(
+                &result.bundle_path,
+                "exports/evidenceos/deliverables/missing_evidence_checklist.md",
+            );
+            for id in &expected {
+                assert!(
+                    checklist.contains(id.as_str()),
+                    "{id} missing from {checklist}"
+                );
+            }
+            assert!(!checklist.contains("CTRL-CI-001"), "{checklist}");
+            fs::remove_file(&result.bundle_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn choosing_one_capability_still_exports_only_that_control() {
+        let mut input = default_form_input();
+        input.enabled_capabilities = vec!["Data Protection".to_string()];
+        let result = generate_evidenceos_bundle(input).expect("export completes");
+        assert_eq!(result.missing_control_ids, vec!["CTRL-DP-001".to_string()]);
+        fs::remove_file(&result.bundle_path).unwrap();
+
+        let mut unknown = default_form_input();
+        unknown.enabled_capabilities =
+            vec!["Traceability".to_string(), "No Such Capability".to_string()];
+        let error = generate_evidenceos_bundle(unknown).unwrap_err();
+        assert!(error.contains("unknown capability"), "{error}");
+    }
+
+    #[test]
+    fn citation_names_real_lines_with_the_normalized_text_hash() {
+        let body = "first line\r\nsecond line\r\nthird line\r\n";
+        let mut input = default_form_input();
+        input.artifact_body = body.to_string();
+        input.citation_start_line = Some(2);
+        input.citation_end_line = Some(3);
+        let result = generate_evidenceos_bundle(input).expect("export completes");
+
+        let citations: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/citations_map.json",
+        ))
+        .unwrap();
+        let citation = &citations["claims"][0]["citations"][0];
+        assert_eq!(citation["locator_type"], "TEXT_LINE_RANGE_V1");
+        let locator = &citation["locator"];
+        assert_eq!(locator["start_line"], 2);
+        assert_eq!(locator["end_line"], 3);
+        assert_eq!(
+            locator["text_sha256"],
+            sha256_hex(b"first line\nsecond line\nthird line\n")
+        );
+        // Looking the lines up returns the cited words.
+        let cited = aigc_core::evidenceos::text_lines::lines_in_range(
+            body,
+            locator["start_line"].as_u64().unwrap(),
+            locator["end_line"].as_u64().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cited, "second line\nthird line");
+
+        let bundle_info: serde_json::Value =
+            serde_json::from_str(&read_zip_text(&result.bundle_path, "BUNDLE_INFO.json")).unwrap();
+        assert_eq!(bundle_info["pack_version"], "1.1.0");
+        assert_eq!(citations["pack_version"], "1.1.0");
+
+        let summary = aigc_core::validator::BundleValidator::new_v3()
+            .validate_zip(
+                std::path::Path::new(&result.bundle_path),
+                PolicyMode::STRICT,
+            )
+            .expect("exported bundle should be inspectable");
+        assert_eq!(summary.overall, "PASS", "{:?}", summary.checks);
+        fs::remove_file(&result.bundle_path).unwrap();
+    }
+
+    #[test]
+    fn without_a_range_the_claim_cites_every_line() {
+        let mut input = default_form_input();
+        input.artifact_body = "one\ntwo\nthree".to_string();
+        let result = generate_evidenceos_bundle(input).expect("export completes");
+        let citations: serde_json::Value = serde_json::from_str(&read_zip_text(
+            &result.bundle_path,
+            "exports/evidenceos/attachments/citations_map.json",
+        ))
+        .unwrap();
+        let locator = &citations["claims"][0]["citations"][0]["locator"];
+        assert_eq!(
+            (locator["start_line"].as_u64(), locator["end_line"].as_u64()),
+            (Some(1), Some(3))
+        );
+        fs::remove_file(&result.bundle_path).unwrap();
+    }
+
+    #[test]
+    fn citation_ranges_that_do_not_exist_are_refused() {
+        let cases: [(&str, Option<u64>, Option<u64>, &str); 5] = [
+            ("one\ntwo", Some(1), Some(3), "past the last line"),
+            ("one\ntwo", Some(0), Some(1), "invalid"),
+            ("one\ntwo", Some(2), Some(1), "invalid"),
+            ("one\ntwo", Some(1), None, "must be given together"),
+            ("", None, None, "no lines to cite"),
+        ];
+        for (body, start, end, expected) in cases {
+            let mut input = default_form_input();
+            input.artifact_body = body.to_string();
+            input.citation_start_line = start;
+            input.citation_end_line = end;
+            let error = generate_evidenceos_bundle(input).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{body:?} {start:?} {end:?}: {error}"
+            );
+        }
     }
 }
