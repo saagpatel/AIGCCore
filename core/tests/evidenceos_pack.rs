@@ -2,6 +2,7 @@ use aigc_core::audit::event::{Actor, AuditEvent};
 use aigc_core::audit::log::AuditLog;
 use aigc_core::determinism::json_canonical;
 use aigc_core::determinism::run_id::sha256_hex;
+use aigc_core::error::CoreResult;
 use aigc_core::eval::runner::EvalRunner;
 use aigc_core::evidence_bundle::artifact_hashes::{render_artifact_hashes_csv, ArtifactHashRow};
 use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
@@ -400,6 +401,24 @@ impl FinalPack {
             .unwrap()
     }
 
+    /// Judge the pack after the entry `from` got the name `to` inside the ZIP. Both names have the
+    /// same length, so only the name bytes in the two headers change.
+    fn judge_renamed(&self, from: &str, to: &[u8]) -> CoreResult<ValidationSummary> {
+        let zip = self.temp.path().join("bundle.zip");
+        EvidenceBundleBuilder::build_zip(&self.root(), &zip).unwrap();
+        let mut bytes = fs::read(&zip).unwrap();
+        assert_eq!(from.len(), to.len());
+        let found: Vec<usize> = (0..bytes.len())
+            .filter(|at| bytes[*at..].starts_with(from.as_bytes()))
+            .collect();
+        assert_eq!(found.len(), 2, "local and central header");
+        for at in found {
+            bytes[at..at + to.len()].copy_from_slice(to);
+        }
+        fs::write(&zip, bytes).unwrap();
+        BundleValidator::new_v3().validate_zip(&zip, PolicyMode::STRICT)
+    }
+
     fn edit_hash_list(&self, edit: impl FnOnce(&mut Vec<String>)) {
         let path = self.root().join("artifact_hashes.csv");
         let text = fs::read_to_string(&path).unwrap();
@@ -547,20 +566,157 @@ fn a_hash_row_for_an_absent_file_is_rejected() {
     pack.assert_rejected("missing path listed in csv");
 }
 
-#[test]
-fn the_input_profile_must_be_known_and_does_not_switch_off_the_comparison() {
-    let policy = "inputs_snapshot/policy_snapshot.json";
-    let pack = FinalPack::new();
-    pack.edit_json(policy, "/export_profile/inputs", json!("ANYTHING"));
-    pack.assert_rejected("unknown input export profile");
+const POLICY: &str = "inputs_snapshot/policy_snapshot.json";
+const INPUT_BYTES: &str = "inputs_snapshot/artifacts/a_ev_0001/bytes";
 
+fn write_file(pack: &FinalPack, relative: &str, bytes: &[u8]) {
+    let path = pack.root().join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn promise_input_bytes(pack: &FinalPack) {
     pack.edit_json(
-        policy,
+        POLICY,
         "/export_profile/inputs",
         json!("INCLUDE_INPUT_BYTES"),
     );
-    pack.edit_json("run_manifest.json", "/inputs/0/bytes", json!(1));
-    pack.assert_rejected("disagree");
+}
+
+#[test]
+fn switching_only_the_input_profile_is_rejected() {
+    let pack = FinalPack::new();
+    pack.edit_json(POLICY, "/export_profile/inputs", json!("ANYTHING"));
+    pack.assert_rejected("unknown input export profile");
+
+    promise_input_bytes(&pack);
+    pack.assert_rejected("no input bytes at inputs_snapshot/artifacts/a_ev_0001/bytes");
+}
+
+#[test]
+fn included_input_bytes_must_be_the_recorded_ones() {
+    let pack = FinalPack::new();
+    promise_input_bytes(&pack);
+    write_file(&pack, INPUT_BYTES, b"evidence-input-bytes");
+    let summary = pack.judge();
+    assert_eq!(summary.overall, "PASS", "{:?}", summary.checks);
+
+    // Same size, other content; then another size.
+    for other in [&b"evidence-other-bytes"[..], b"short"] {
+        write_file(&pack, INPUT_BYTES, other);
+        pack.assert_rejected("are not the recorded input");
+    }
+
+    write_file(&pack, INPUT_BYTES, b"evidence-input-bytes");
+    write_file(&pack, "inputs_snapshot/artifacts/a_unknown/bytes", b"x");
+    pack.assert_rejected("inputs_snapshot/artifacts/a_unknown/bytes");
+}
+
+#[test]
+fn included_input_bytes_do_not_replace_the_ingest_event() {
+    let mut pack = FinalPack::new();
+    pack.edit_audit_events(|events| events.retain(|e| e.event_type != "ARTIFACT_INGESTED"));
+    promise_input_bytes(&pack);
+    write_file(&pack, INPUT_BYTES, b"evidence-input-bytes");
+    pack.assert_rejected("no ARTIFACT_INGESTED event");
+}
+
+#[test]
+fn a_hash_only_pack_with_raw_input_files_is_rejected() {
+    let pack = FinalPack::new();
+    write_file(&pack, INPUT_BYTES, b"evidence-input-bytes");
+    pack.assert_rejected("HASH_ONLY");
+
+    // Raw input under another name, listed as the input's file.
+    let pack = FinalPack::new();
+    write_file(&pack, "raw.txt", b"evidence-input-bytes");
+    pack.edit_hash_list(|lines| {
+        let index = row_index(lines, "a_ev_0001,");
+        lines[index] = lines[index].replacen("a_ev_0001,,", "a_ev_0001,raw.txt,", 1);
+    });
+    pack.assert_rejected("HASH_ONLY");
+}
+
+#[test]
+fn a_deliverable_that_the_manifest_does_not_name_is_rejected() {
+    let pack = FinalPack::new();
+    pack.edit_json("run_manifest.json", "/outputs", json!([]));
+    pack.assert_rejected(INDEX_CSV);
+}
+
+#[test]
+fn an_artifact_list_that_contradicts_the_manifest_is_rejected() {
+    let list = "inputs_snapshot/artifact_list.json";
+    for (pointer, value) in [
+        ("/artifacts/0/artifact_id", json!("a_other")),
+        ("/artifacts/0/sha256", json!(sha256_hex(b"other"))),
+        ("/artifacts/0/bytes", json!(1)),
+        ("/artifacts", json!([])),
+    ] {
+        let pack = FinalPack::new();
+        pack.edit_json(list, pointer, value);
+        pack.assert_rejected("artifact_list.json and run_manifest.json inputs disagree");
+    }
+
+    let pack = FinalPack::new();
+    let entry = serde_json::to_value(&pack.inputs.artifact_list.artifacts[0]).unwrap();
+    pack.edit_json(list, "/artifacts", json!([entry, entry]));
+    pack.assert_rejected("artifact_list.json and run_manifest.json inputs disagree");
+}
+
+#[test]
+fn an_archive_with_two_entries_of_one_name_is_refused() {
+    let pack = FinalPack::new();
+    write_file(&pack, "first.txt", b"one");
+    write_file(&pack, "other.txt", b"two");
+    let error = pack.judge_renamed("other.txt", b"first.txt").unwrap_err();
+    assert!(
+        error.to_string().contains("DUPLICATE_ENTRY_NAME"),
+        "{error}"
+    );
+
+    // The same letters, once as UTF-8 and once as CP437 bytes.
+    let pack = FinalPack::new();
+    write_file(&pack, "\u{e9}.txt", b"one");
+    write_file(&pack, "#.txt", b"two");
+    let error = pack.judge_renamed("#.txt", b"\x82.txt").unwrap_err();
+    assert!(
+        error.to_string().contains("DUPLICATE_ENTRY_NAME"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_archive_with_an_unsafe_entry_name_is_refused() {
+    let pack = FinalPack::new();
+    write_file(&pack, "other.txt", b"data");
+    // The last name is a folder that holds data.
+    for name in [
+        "sub\\a.txt",
+        "sub//.txt",
+        "a/./b.txt",
+        "../ab.txt",
+        "/abcd.txt",
+        "C:/ab.txt",
+        "other.tx/",
+    ] {
+        let error = pack
+            .judge_renamed("other.txt", name.as_bytes())
+            .expect_err(name);
+        assert!(error.to_string().contains("UNSAFE_ENTRY_NAME"), "{error}");
+    }
+}
+
+#[test]
+fn an_unlisted_export_is_found_whatever_the_case_of_its_folder() {
+    let pack = FinalPack::new();
+    write_file(&pack, "exportz/a.txt", b"unlisted");
+    let summary = pack
+        .judge_renamed("exportz/a.txt", b"EXPORTS/a.txt")
+        .unwrap();
+    assert_eq!(summary.overall, "FAIL");
+    let (_, message) = summary.result_for_check("CHK.ARTIFACT_HASHES.VERIFY");
+    assert!(message.contains("EXPORTS/a.txt"), "{message}");
 }
 
 fn ingest_event(events: &mut [AuditEvent]) -> &mut AuditEvent {
