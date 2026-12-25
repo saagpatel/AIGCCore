@@ -28,9 +28,9 @@ const isTest = (file) => /^tests\//.test(file) || /\.(test|spec)\.[cm]?[jt]sx?$/
 // fixtures never count, and neither do TS tests: this repo's Rust is tested only from Rust.
 // Benches, examples and fuzz targets neither need tests nor give credit. build.rs, generated
 // .rs files and comment-only or formatting-only edits count as production changes.
-const isRustTestFile = (file) => /(^|\/)tests\/[^]+\.rs$/.test(file);
-const isRustProd = (file) =>
-  file.endsWith(".rs") && !isRustTestFile(file) && !/(^|\/)(benches|examples|fuzz)\//.test(file);
+const isRust = (file) => file.endsWith(".rs") && !/(^|\/)(benches|examples|fuzz)\//.test(file);
+const isRustTestFile = (file) => isRust(file) && /(^|\/)tests\//.test(file);
+const isRustProd = (file) => isRust(file) && !isRustTestFile(file);
 const isDoc = (file) => /^docs\//.test(file) || /^openapi\//.test(file) || file === "README.md";
 const isApiSurface = (file) =>
   /^(src|app|server|api)\/.*(route|controller|handler|webhook|api|command)/.test(file);
@@ -61,6 +61,11 @@ function requiresTest(predicate) {
   return parse();
 }
 
+// What a test marker must stand on to count: a module, function or impl block, after any other
+// attributes and qualifiers. A marked field, match arm, statement or import gives no credit.
+const testItem =
+  /(?:\s|#\[[^\]]*\]|\/\/[^\n]*\n|pub(?:\([^)]*\))?\s|(?:async|const|unsafe)\s|extern\s+"[^"]*"\s)*(?:mod|fn|impl)\b/y;
+
 function* rustTestRanges(source) {
   // Skip Rust comments and literals when looking for attributes and item delimiters.
   const tokens =
@@ -81,15 +86,15 @@ function* rustTestRanges(source) {
       tokens.lastIndex = nesting === 0 ? blockMarkers.lastIndex : source.length;
     } else if (token.startsWith("#[")) {
       // Group 2 is the cfg predicate; a plain #[test] has none.
-      if (match[2] === undefined || requiresTest(match[2])) start ??= match.index;
+      testItem.lastIndex = tokens.lastIndex;
+      const marksTest = match[2] === undefined || requiresTest(match[2]);
+      if (marksTest && testItem.test(source)) start ??= match.index;
     } else if (start !== undefined) {
       if ("{([".includes(token)) depth++;
       if ("})]".includes(token)) depth--;
-      // Below zero, the block around a marked field or match arm has closed.
-      if (depth < 0 || (depth === 0 && (token === "}" || token === ";"))) {
+      if (depth === 0 && (token === "}" || token === ";")) {
         yield [start, tokens.lastIndex];
         start = undefined;
-        depth = 0;
       }
     }
   }
@@ -124,21 +129,23 @@ function hasInlineRustUpdate(git, before, after, added) {
 }
 
 function rustChangesNeedTests(git, range) {
-  // Raw records include both blob IDs and, for a rename or copy, both paths.
-  const records = git("diff", "--raw", "--no-abbrev", "-z", "--find-renames", range).split("\0");
+  // Raw records include both blob IDs and, for a rename or copy, both paths. Looking for copies
+  // of unchanged files too keeps a duplicated test from passing as a new one.
+  const find = ["--find-renames", "--find-copies-harder"];
+  const records = git("diff", "--raw", "--no-abbrev", "-z", ...find, range).split("\0");
   let rustChanged = false;
   let testsChanged = false;
   for (let i = 0; i < records.length - 1;) {
     const [, , before, after, status] = records[i++].split(" ");
-    const paths = [records[i++]];
-    if (/^[RC]/.test(status)) paths.push(records[i++]);
-    // Either side of a move can be production. Only the destination can give test credit.
-    rustChanged ||= paths.some(isRustProd);
-    const file = paths.at(-1);
+    const from = records[i++];
+    const file = /^[RC]/.test(status) ? records[i++] : from;
+    // Either side of a move can be production, while a copy leaves its source as it was. Only the
+    // destination can give test credit.
+    rustChanged ||= isRustProd(file) || (status.startsWith("R") && isRustProd(from));
     if (testsChanged || !/^[AMRC]/.test(status) || before === after) continue;
     testsChanged =
       isRustTestFile(file) ||
-      (file.endsWith(".rs") && hasInlineRustUpdate(git, before, after, status === "A"));
+      (isRustProd(file) && hasInlineRustUpdate(git, before, after, status === "A"));
   }
   return rustChanged && !testsChanged;
 }

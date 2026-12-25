@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { policyFailures } from "./require-tests-and-docs.mjs";
@@ -34,7 +38,8 @@ function check({ paths, raw, source = "", patch = "" }) {
       return paths.join("\n");
     }
     if (args.includes("--raw")) {
-      assert.deepEqual(args, ["diff", "--raw", "--no-abbrev", "-z", "--find-renames", range]);
+      const find = ["--find-renames", "--find-copies-harder"];
+      assert.deepEqual(args, ["diff", "--raw", "--no-abbrev", "-z", ...find, range]);
       return raw;
     }
     if (args[0] === "cat-file") {
@@ -246,17 +251,93 @@ test("a git failure fails the check instead of passing it", () => {
   );
 });
 
-test("a test-only struct field does not turn the code after it into test code", () => {
-  const source = `struct Store {
-    path: String,
+test("a test marker on a field, arm, statement or import gives no credit", () => {
+  const source = `use std::fs;
+#[cfg(test)]
+use std::cell::Cell;
+struct Store {
     #[cfg(test)]
-    hook: u8,
+    hook: fn(u8) -> u8,
+    path: String,
 }
-
-fn production() -> i32 { 2 }
+fn production(x: u8) -> i32 {
+    #[cfg(test)]
+    let y = 1;
+    match x {
+        #[cfg(test)]
+        9 => 1,
+        _ => 2,
+    }
+}
 `;
-  assert.deepEqual(check({ ...audit, source, patch: "@@ -7 +7 @@\n" }), missingTests);
-  assert.deepEqual(check({ ...audit, source, patch: "@@ -4 +4 @@\n" }), []);
+  for (let line = 1; line <= 17; line++)
+    assert.deepEqual(check({ ...audit, source, patch: `@@ -${line} +${line} @@\n` }), missingTests);
+});
+
+test("a marked module, function or impl gives credit up to its own end", () => {
+  const source = `#[cfg(test)]
+#[allow(dead_code)] // helper
+pub(crate) impl Store {
+    fn hook(&self) -> [u8; 2] { [1, 2] }
+}
+fn production() {}
+#[test]
+pub async unsafe fn checks() { assert!(true); }
+fn more() {}
+#[cfg(test)]
+mod tests;
+`;
+  const credit = [1, 2, 3, 4, 5, 7, 8, 10, 11];
+  for (let line = 1; line <= 11; line++)
+    assert.deepEqual(
+      check({ ...audit, source, patch: `@@ -${line} +${line} @@\n` }),
+      credit.includes(line) ? [] : missingTests,
+      `line ${line}`,
+    );
+});
+
+test("nothing in benches, examples or fuzz gives test credit", () => {
+  const source = "#[test]\nfn checks() {}\n";
+  for (const file of ["core/benches/a.rs", "core/examples/demo/tests/a.rs", "fuzz/tests/a.rs"])
+    assert.deepEqual(
+      check({
+        paths: [...audit.paths, file],
+        raw: `${audit.raw}:000000 100644 ${missing} ${after} A\0${file}\0`,
+        source,
+      }),
+      missingTests,
+    );
+});
+
+test("real git: an unchanged copy of a test gives no credit, an edited copy does", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rule-"));
+  const git = (...args) =>
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+      encoding: "utf8",
+    });
+  const write = (file, text) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  };
+  const testFile = Array.from({ length: 20 }, (_, n) => `#[test]\nfn t${n}() { assert_eq!(${n}, ${n}); }\n`).join("");
+  try {
+    git("init", "-q", "-b", "main");
+    write("core/src/lib.rs", "pub fn a() -> i32 { 1 }\n");
+    write("core/tests/one.rs", testFile);
+    git("add", ".");
+    git("commit", "-q", "-m", "base");
+    git("switch", "-q", "-c", "change");
+    write("core/src/lib.rs", "pub fn a() -> i32 { 2 }\n");
+    write("core/tests/two.rs", testFile);
+    git("add", ".");
+    git("commit", "-q", "-m", "copy");
+    assert.deepEqual(policyFailures("main", git), missingTests);
+    write("core/tests/two.rs", testFile.replace("assert_eq!(3, 3)", "assert_eq!(3, 4 - 1)"));
+    git("commit", "-q", "-a", "-m", "edit the copy");
+    assert.deepEqual(policyFailures("main", git), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a comment inside a cfg predicate does not make it a test marker", () => {
