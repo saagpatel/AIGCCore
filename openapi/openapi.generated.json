@@ -228,7 +228,7 @@
         "properties": {
           "enabled_capabilities": {
             "type": "array",
-            "description": "Capability names to map. An empty list means all six capabilities, never one. A name that is not in the control library is rejected, also beside valid names.",
+            "description": "Capability names to map. An empty list means all six capabilities, never one. The desktop form sends all six names for ALL. A name that is not in the control library is rejected, also beside valid names.",
             "items": {
               "type": "string"
             }
