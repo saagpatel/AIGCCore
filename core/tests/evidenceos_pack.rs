@@ -8,7 +8,6 @@ use aigc_core::evidence_bundle::authority::EvidenceAuthorityManifest;
 use aigc_core::evidence_bundle::builder::EvidenceBundleBuilder;
 use aigc_core::evidence_bundle::schemas::*;
 use aigc_core::evidenceos::model::{CitationInput, EvidenceItem, NarrativeClaimInput};
-use aigc_core::evidenceos::text_lines::{text_line_locator, TEXT_LINE_RANGE_V1};
 use aigc_core::evidenceos::workflow::{generate_evidenceos_artifacts, EvidenceOsRequest};
 use aigc_core::policy::network_snapshot::{NetworkProofSource, NetworkSnapshot};
 use aigc_core::policy::types::{InputExportProfile, NetworkMode, PolicyMode, ProofLevel};
@@ -354,7 +353,7 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
     let run_id = format!("r_{}", &run_fingerprint[..32]);
     let vault_id = "v_0001".to_string();
     let pack_id = "evidenceos".to_string();
-    let pack_version = "1.1.0".to_string();
+    let pack_version = "1.0.0".to_string();
 
     let evidence_req = EvidenceOsRequest {
         determinism_enabled: true,
@@ -380,13 +379,13 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
                 .to_string(),
             citations: vec![CitationInput {
                 artifact_id: artifact_id.clone(),
-                locator_type: TEXT_LINE_RANGE_V1.to_string(),
-                locator: text_line_locator(
-                    std::str::from_utf8(input_bytes).expect("input is text"),
-                    1,
-                    1,
-                )
-                .expect("input has one line"),
+                locator_type: "PDF_TEXT_SPAN_V1".to_string(),
+                locator: json!({
+                    "page_index": 0,
+                    "start_char": 0,
+                    "end_char": 30,
+                    "text_sha256": input_sha
+                }),
             }],
         }],
     };
