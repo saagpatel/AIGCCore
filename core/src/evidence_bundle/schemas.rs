@@ -142,6 +142,11 @@ pub struct PackAttachments {
     pub templates_used_json: serde_json::Value,
     pub citations_map_json: Option<serde_json::Value>,
     pub redactions_map_json: Option<serde_json::Value>,
+    /// Further files under `exports/<pack_id>/attachments/` or
+    /// `inputs_snapshot/artifacts/` (carried input bytes):
+    /// (bundle-relative path, bytes, content type).
+    #[serde(default)]
+    pub extra_files: Vec<(String, Vec<u8>, String)>,
 }
 
 #[derive(Debug, Clone)]

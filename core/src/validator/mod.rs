@@ -1063,13 +1063,252 @@ fn check_citations_strict<R: Read + Seek>(
     }
     let missing: Vec<String> = markers.difference(&cited).cloned().collect();
     if missing.is_empty() {
-        pass("CHK.CITATIONS.STRICT")
+        let broken = broken_text_line_citations(zip, paths, &citations_path, &v);
+        if broken.is_empty() {
+            pass("CHK.CITATIONS.STRICT")
+        } else {
+            fail(
+                "CHK.CITATIONS.STRICT",
+                format!(
+                    "text line citations that do not match their carried source: {}",
+                    broken.join("; ")
+                ),
+            )
+        }
     } else {
         fail(
             "CHK.CITATIONS.STRICT",
             format!("claims missing citations: {}", missing.join(", ")),
         )
     }
+}
+
+/// Check the carried source files and every citation into them.
+///
+/// Carried input bytes live at `inputs_snapshot/artifacts/<artifact_id>/bytes`.
+/// When the bundle has a `sources_manifest.json`, every carried file must be
+/// listed in it and in `run_manifest.json`, sit at exactly that path, and match
+/// both declared hashes. A source may be cited only by `TEXT_LINE_RANGE_V1`,
+/// with a range that exists and the hash of the normalized text. A bundle with
+/// line citations over carried bytes but no manifest fails. Each broken
+/// citation is named as `claim_id#citation_index (file)`, so a changed source
+/// file fails only the citations into it; a changed file nothing cites is
+/// named by file. A bundle that carries no input bytes has nothing to check.
+fn broken_text_line_citations<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    paths: &BTreeSet<String>,
+    citations_path: &str,
+    citations_map: &serde_json::Value,
+) -> Vec<String> {
+    use crate::determinism::run_id::sha256_hex;
+    use crate::evidenceos::text_lines::{line_count, normalized_text_sha256, TEXT_LINE_RANGE_V1};
+
+    let claims: &[serde_json::Value] = citations_map
+        .get("claims")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let citations_of = |claim: &serde_json::Value| -> Vec<serde_json::Value> {
+        claim
+            .get("citations")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let cites_lines = claims.iter().any(|claim| {
+        citations_of(claim)
+            .iter()
+            .any(|c| c.get("locator_type").and_then(|v| v.as_str()) == Some(TEXT_LINE_RANGE_V1))
+    });
+
+    let attachments_dir = citations_path.trim_end_matches("citations_map.json");
+    let manifest_path = format!("{attachments_dir}sources_manifest.json");
+    let carried_paths: BTreeSet<&String> = paths
+        .iter()
+        .filter(|p| p.starts_with("inputs_snapshot/artifacts/") && p.ends_with("/bytes"))
+        .collect();
+    if !paths.contains(&manifest_path) {
+        return if cites_lines && !carried_paths.is_empty() {
+            vec![
+                "sources_manifest.json is missing although line citations name carried input bytes"
+                    .to_string(),
+            ]
+        } else {
+            Vec::new()
+        };
+    }
+    let manifest = match read_zip_entry_json(zip, &manifest_path) {
+        Ok(value) => value,
+        Err(error) => return vec![format!("sources_manifest.json unreadable: {error}")],
+    };
+    let declared_inputs: BTreeMap<String, String> = read_zip_entry_json(zip, "run_manifest.json")
+        .ok()
+        .and_then(|run| run.get("inputs").and_then(|v| v.as_array()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|input| {
+            Some((
+                input.get("artifact_id")?.as_str()?.to_string(),
+                input.get("sha256")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+
+    struct Carried {
+        file_name: String,
+        bundle_path: String,
+        sha256: String,
+    }
+    let mut broken = Vec::new();
+    let mut carried: BTreeMap<String, Carried> = BTreeMap::new();
+    for source in manifest
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        let field = |name: &str| {
+            source
+                .get(name)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let artifact_id = field("artifact_id");
+        if artifact_id.is_empty() || carried.contains_key(&artifact_id) {
+            broken.push(format!(
+                "sources_manifest.json: empty or repeated artifact id {artifact_id:?}"
+            ));
+            continue;
+        }
+        carried.insert(
+            artifact_id,
+            Carried {
+                file_name: field("file_name"),
+                bundle_path: field("bundle_path"),
+                sha256: field("sha256"),
+            },
+        );
+    }
+    // Every carried file must be listed in the manifest, so a file cannot be
+    // left out of it to escape the checks below.
+    let listed: BTreeSet<String> = carried.values().map(|c| c.bundle_path.clone()).collect();
+    for path in &carried_paths {
+        if !listed.contains(*path) {
+            broken.push(format!(
+                "{path}: carried but not listed in sources_manifest.json"
+            ));
+        }
+    }
+
+    struct SourceText {
+        lines: u64,
+        normalized_sha256: String,
+    }
+    // Check each listed source once: it sits at the one path the lock addendum
+    // gives, and its bytes match the manifest and the run manifest.
+    let mut loaded: BTreeMap<String, Result<SourceText, String>> = BTreeMap::new();
+    for (artifact_id, source) in &carried {
+        let canonical = format!("inputs_snapshot/artifacts/{artifact_id}/bytes");
+        let state = (|| {
+            if source.bundle_path != canonical {
+                return Err(format!(
+                    "listed at {:?}, expected {canonical:?}",
+                    source.bundle_path
+                ));
+            }
+            let bytes = read_zip_entry_bytes(zip, &canonical)
+                .map_err(|error| format!("source missing: {error}"))?;
+            let sha = sha256_hex(&bytes);
+            if sha != source.sha256 || declared_inputs.get(artifact_id) != Some(&sha) {
+                return Err("source text changed".to_string());
+            }
+            let text =
+                String::from_utf8(bytes).map_err(|_| "source is not valid UTF-8".to_string())?;
+            Ok(SourceText {
+                lines: line_count(&text),
+                normalized_sha256: normalized_text_sha256(&text),
+            })
+        })();
+        loaded.insert(artifact_id.clone(), state);
+    }
+
+    let mut reported: BTreeSet<String> = BTreeSet::new();
+    for claim in claims {
+        let claim_id = claim
+            .get("claim_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
+        for (index, citation) in citations_of(claim).iter().enumerate() {
+            let locator_type = citation
+                .get("locator_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let artifact_id = citation
+                .get("artifact_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let source = carried.get(artifact_id);
+            match (locator_type == TEXT_LINE_RANGE_V1, source) {
+                (false, None) => continue,
+                (false, Some(source)) => {
+                    broken.push(format!(
+                        "{claim_id}#{index} ({}): a carried source is cited with {locator_type:?}, not {TEXT_LINE_RANGE_V1}",
+                        source.file_name
+                    ));
+                    continue;
+                }
+                (true, None) => {
+                    broken.push(format!(
+                        "{claim_id}#{index} (no carried source for {artifact_id:?})"
+                    ));
+                    continue;
+                }
+                (true, Some(_)) => {}
+            }
+            let source = source.expect("matched above");
+            let label = format!("{claim_id}#{index} ({})", source.file_name);
+            let state = match &loaded[artifact_id] {
+                Ok(state) => state,
+                Err(reason) => {
+                    reported.insert(artifact_id.to_string());
+                    broken.push(format!("{label}: {reason}"));
+                    continue;
+                }
+            };
+            let locator = citation
+                .get("locator")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let start = locator
+                .get("start_line")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let end = locator
+                .get("end_line")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let declared_hash = locator
+                .get("text_sha256")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if start < 1 || end < start || end > state.lines {
+                broken.push(format!("{label}: lines {start}-{end} do not exist"));
+            } else if declared_hash != state.normalized_sha256 {
+                broken.push(format!("{label}: cited text does not match the source"));
+            }
+        }
+    }
+    // A bad file that no citation points at is still named, once.
+    for (artifact_id, state) in &loaded {
+        if let (Err(reason), false) = (state, reported.contains(artifact_id)) {
+            broken.push(format!(
+                "{} ({artifact_id}): {reason}",
+                carried[artifact_id].file_name
+            ));
+        }
+    }
+    broken
 }
 
 fn regex_find_claim_markers(s: &str) -> Vec<String> {
@@ -1292,6 +1531,14 @@ fn redaction_covers_citation(
                 .and_then(|x| x.as_i64())
                 .unwrap_or(-1);
             rs >= 0 && re >= 0 && cs >= 0 && ce >= 0 && rs <= cs && re >= ce
+        }
+        ("TEXT_LINE_RANGE", "TEXT_LINE_RANGE_V1") => {
+            let line = |value: &serde_json::Value, key: &str| {
+                value.get(key).and_then(|x| x.as_i64()).unwrap_or(-1)
+            };
+            let (rs, re) = (line(&r_region, "start_line"), line(&r_region, "end_line"));
+            let (cs, ce) = (line(c_locator, "start_line"), line(c_locator, "end_line"));
+            rs >= 1 && re >= rs && cs >= 1 && ce >= cs && rs <= cs && re >= ce
         }
         ("IMAGE_BBOX", "IMAGE_BBOX_V1") | ("IMAGE_BBOX", "PDF_BBOX_V1") => {
             let rb = r_region
@@ -1937,13 +2184,15 @@ fn fail(check_id: &str, msg: String) -> CheckResult {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_model_pinning, check_network_proof_source, check_run_snapshot_consistency,
-        check_vault_crypto_policy_snapshot, check_zip_determinism, is_legacy_bundle_version,
-        is_sha256_hex, overall_validation_status, validate_archive_limits, validate_eval_report,
+        broken_text_line_citations, check_model_pinning, check_network_proof_source,
+        check_run_snapshot_consistency, check_vault_crypto_policy_snapshot, check_zip_determinism,
+        is_legacy_bundle_version, is_sha256_hex, overall_validation_status,
+        redaction_covers_citation, validate_archive_limits, validate_eval_report,
         ValidationSummary, MAX_ARCHIVE_ENTRIES, MAX_ENTRY_BYTES,
     };
     use crate::evidence_bundle::schemas::{EvalGateResult, EvalReport};
     use crate::policy::types::PolicyMode;
+    use std::collections::BTreeSet;
     use std::io::{Cursor, Write};
     use zip::{write::FileOptions, ZipArchive, ZipWriter};
 
@@ -2474,5 +2723,278 @@ mod tests {
             validate_eval_report(&blocker_failure, "FAIL", PolicyMode::STRICT, "evidenceos")
                 .expect_err("blocker failure cannot validate final bytes");
         assert!(blocker_error.contains("blocker gate failures"));
+    }
+    const FIRST: &str = "alpha\nbeta\ngamma";
+    const SECOND: &str = "one\ntwo";
+
+    fn citation(artifact: &str, text: &str, start: u64, end: u64) -> serde_json::Value {
+        use crate::evidenceos::text_lines::normalized_text_sha256;
+        serde_json::json!({
+            "artifact_id": artifact,
+            "locator_type": "TEXT_LINE_RANGE_V1",
+            "locator": {"start_line": start, "end_line": end, "text_sha256": normalized_text_sha256(text)}
+        })
+    }
+
+    /// A bundle with two carried sources and three claims. `second_source` is
+    /// what is actually carried for the second file; the manifests and the
+    /// citations describe the original `SECOND`.
+    fn text_line_bundle(second_source: &str) -> (Vec<(String, String)>, serde_json::Value) {
+        use crate::determinism::run_id::sha256_hex;
+        let manifest = serde_json::json!({"sources": [
+            {"artifact_id": "a_src_01", "file_name": "a.md",
+             "bundle_path": "inputs_snapshot/artifacts/a_src_01/bytes", "sha256": sha256_hex(FIRST.as_bytes())},
+            {"artifact_id": "a_src_02", "file_name": "b.txt",
+             "bundle_path": "inputs_snapshot/artifacts/a_src_02/bytes", "sha256": sha256_hex(SECOND.as_bytes())},
+        ]});
+        let run_manifest = serde_json::json!({"inputs": [
+            {"artifact_id": "a_src_01", "sha256": sha256_hex(FIRST.as_bytes())},
+            {"artifact_id": "a_src_02", "sha256": sha256_hex(SECOND.as_bytes())},
+        ]});
+        let map = serde_json::json!({"claims": [
+            {"claim_id": "C0001", "citations": [citation("a_src_01", FIRST, 1, 2), citation("a_src_02", SECOND, 2, 2)]},
+            {"claim_id": "C0002", "citations": [citation("a_src_02", SECOND, 1, 1)]},
+            {"claim_id": "C0003", "citations": [citation("a_src_01", FIRST, 3, 3)]},
+        ]});
+        let files = vec![
+            (
+                "exports/p/attachments/citations_map.json".to_string(),
+                map.to_string(),
+            ),
+            (
+                "exports/p/attachments/sources_manifest.json".to_string(),
+                manifest.to_string(),
+            ),
+            ("run_manifest.json".to_string(), run_manifest.to_string()),
+            (
+                "inputs_snapshot/artifacts/a_src_01/bytes".to_string(),
+                FIRST.to_string(),
+            ),
+            (
+                "inputs_snapshot/artifacts/a_src_02/bytes".to_string(),
+                second_source.to_string(),
+            ),
+        ];
+        (files, map)
+    }
+
+    fn broken_for(files: &[(String, String)], map: &serde_json::Value) -> Vec<String> {
+        let entries: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        let mut zip = archive(&entries);
+        let paths: BTreeSet<String> = files.iter().map(|(p, _)| p.clone()).collect();
+        broken_text_line_citations(
+            &mut zip,
+            &paths,
+            "exports/p/attachments/citations_map.json",
+            map,
+        )
+    }
+
+    #[test]
+    fn untouched_sources_leave_every_citation_valid_and_uncarried_bundles_are_not_checked() {
+        let (files, map) = text_line_bundle(SECOND);
+        assert!(broken_for(&files, &map).is_empty());
+        // A bundle that carries no input bytes has nothing to check here.
+        let uncarried: Vec<(String, String)> = files
+            .iter()
+            .filter(|(p, _)| p == "exports/p/attachments/citations_map.json")
+            .cloned()
+            .collect();
+        assert!(broken_for(&uncarried, &map).is_empty());
+    }
+
+    #[test]
+    fn changing_one_source_fails_only_the_citations_into_it() {
+        let (files, map) = text_line_bundle("one\nTWO");
+        let broken = broken_for(&files, &map);
+        assert_eq!(broken.len(), 2, "{broken:?}");
+        assert!(broken[0].starts_with("C0001#1 (b.txt)"), "{broken:?}");
+        assert!(broken[1].starts_with("C0002#0 (b.txt)"), "{broken:?}");
+        assert!(broken
+            .iter()
+            .all(|b| !b.contains("a.md") && b.contains("source text changed")));
+    }
+
+    #[test]
+    fn a_range_that_no_longer_exists_or_a_missing_source_is_reported() {
+        let (files, mut map) = text_line_bundle(SECOND);
+        map["claims"][0]["citations"][1] = citation("a_src_02", SECOND, 2, 3);
+        let broken = broken_for(&files, &map);
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert!(
+            broken[0].contains("C0001#1") && broken[0].contains("do not exist"),
+            "{broken:?}"
+        );
+
+        let (mut files, map) = text_line_bundle(SECOND);
+        files.retain(|(p, _)| !p.ends_with("a_src_02/bytes"));
+        let broken = broken_for(&files, &map);
+        assert!(
+            broken
+                .iter()
+                .all(|b| b.contains("b.txt") && b.contains("source missing")),
+            "{broken:?}"
+        );
+        assert_eq!(broken.len(), 2);
+    }
+
+    #[test]
+    fn carried_inputs_need_their_manifest_and_a_line_locator() {
+        // Deleting the manifest does not switch the check off.
+        let (mut files, map) = text_line_bundle(SECOND);
+        files.retain(|(p, _)| !p.ends_with("sources_manifest.json"));
+        assert_eq!(broken_for(&files, &map).len(), 1);
+
+        // Re-labelling a citation of a carried source does not skip it either.
+        let (files, mut map) = text_line_bundle(SECOND);
+        map["claims"][2]["citations"][0]["locator_type"] = "PDF_TEXT_SPAN_V1".into();
+        let broken = broken_for(&files, &map);
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert!(broken[0].starts_with("C0003#0 (a.md)"), "{broken:?}");
+
+        // A source the run manifest does not declare with the same hash is refused.
+        let (mut files, map) = text_line_bundle(SECOND);
+        for (path, content) in files.iter_mut() {
+            if path == "run_manifest.json" {
+                *content = r#"{"inputs": []}"#.to_string();
+            }
+        }
+        // All four citations lose their declared source hash.
+        assert_eq!(broken_for(&files, &map).len(), 4);
+    }
+
+    #[test]
+    fn a_decoy_path_in_the_manifest_cannot_hide_a_changed_source() {
+        // The manifest points at a decoy that still holds the original bytes,
+        // while the canonical file was altered.
+        let (mut files, map) = text_line_bundle("one\nTWO");
+        for (path, content) in files.iter_mut() {
+            if path.ends_with("sources_manifest.json") {
+                *content = content.replace(
+                    "inputs_snapshot/artifacts/a_src_02/bytes",
+                    "inputs_snapshot/artifacts/decoy/bytes",
+                );
+            }
+        }
+        files.push((
+            "inputs_snapshot/artifacts/decoy/bytes".to_string(),
+            SECOND.to_string(),
+        ));
+        let broken = broken_for(&files, &map);
+        assert!(
+            broken
+                .iter()
+                .any(|b| b.contains("expected \"inputs_snapshot/artifacts/a_src_02/bytes\"")),
+            "{broken:?}"
+        );
+        assert!(
+            broken.iter().any(|b| b.contains("not listed")),
+            "{broken:?}"
+        );
+    }
+
+    #[test]
+    fn carried_files_left_out_of_the_manifest_or_not_cited_are_still_checked() {
+        // A file dropped from the manifest, with its citation re-labelled to dodge the check.
+        let (mut files, mut map) = text_line_bundle(SECOND);
+        for (path, content) in files.iter_mut() {
+            if path.ends_with("sources_manifest.json") {
+                let mut manifest: serde_json::Value = serde_json::from_str(content).unwrap();
+                manifest["sources"].as_array_mut().unwrap().pop();
+                *content = manifest.to_string();
+            }
+        }
+        map["claims"][0]["citations"][1]["locator_type"] = "PDF_TEXT_SPAN_V1".into();
+        map["claims"][1]["citations"][0]["locator_type"] = "PDF_TEXT_SPAN_V1".into();
+        let broken = broken_for(&files, &map);
+        assert!(
+            broken
+                .iter()
+                .any(|b| b.contains("a_src_02/bytes: carried but not listed")),
+            "{broken:?}"
+        );
+
+        // A listed file that no claim cites, with changed bytes, is named by file.
+        let (mut files, map) = text_line_bundle(SECOND);
+        for (path, content) in files.iter_mut() {
+            if path.ends_with("sources_manifest.json") {
+                let mut manifest: serde_json::Value = serde_json::from_str(content).unwrap();
+                manifest["sources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "artifact_id": "a_src_03", "file_name": "c.md",
+                        "bundle_path": "inputs_snapshot/artifacts/a_src_03/bytes",
+                        "sha256": crate::determinism::run_id::sha256_hex(b"original")
+                    }));
+                *content = manifest.to_string();
+            }
+        }
+        files.push((
+            "inputs_snapshot/artifacts/a_src_03/bytes".to_string(),
+            "edited".to_string(),
+        ));
+        let broken = broken_for(&files, &map);
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert!(broken[0].starts_with("c.md (a_src_03)"), "{broken:?}");
+    }
+
+    #[test]
+    fn a_missing_manifest_fails_only_when_line_citations_rely_on_carried_bytes() {
+        let (mut files, mut map) = text_line_bundle(SECOND);
+        files.retain(|(p, _)| !p.ends_with("sources_manifest.json"));
+        assert_eq!(broken_for(&files, &map).len(), 1);
+        // Input bytes carried by some other producer, with no line citations, are not this check's business.
+        for claim in map["claims"].as_array_mut().unwrap() {
+            claim["citations"] = serde_json::json!([]);
+        }
+        assert!(broken_for(&files, &map).is_empty());
+        // An empty or repeated artifact id in the manifest is refused.
+        let (mut files, map) = text_line_bundle(SECOND);
+        for (path, content) in files.iter_mut() {
+            if path.ends_with("sources_manifest.json") {
+                let mut manifest: serde_json::Value = serde_json::from_str(content).unwrap();
+                let first = manifest["sources"][0].clone();
+                manifest["sources"].as_array_mut().unwrap().push(first);
+                *content = manifest.to_string();
+            }
+        }
+        assert!(broken_for(&files, &map)
+            .iter()
+            .any(|b| b.contains("empty or repeated artifact id")));
+    }
+
+    #[test]
+    fn a_text_redaction_covers_a_line_citation_only_when_it_contains_it() {
+        let redaction = serde_json::json!({
+            "redaction_type": "TEXT_LINE_RANGE",
+            "region": {"start_line": 2, "end_line": 5}
+        });
+        let inside = serde_json::json!({"start_line": 3, "end_line": 4});
+        let straddles = serde_json::json!({"start_line": 1, "end_line": 3});
+        let missing_lines = serde_json::json!({});
+        assert!(redaction_covers_citation(
+            &redaction,
+            "TEXT_LINE_RANGE_V1",
+            &inside
+        ));
+        assert!(!redaction_covers_citation(
+            &redaction,
+            "TEXT_LINE_RANGE_V1",
+            &straddles
+        ));
+        assert!(!redaction_covers_citation(
+            &redaction,
+            "TEXT_LINE_RANGE_V1",
+            &missing_lines
+        ));
+        assert!(!redaction_covers_citation(
+            &redaction,
+            "PDF_TEXT_SPAN_V1",
+            &inside
+        ));
     }
 }

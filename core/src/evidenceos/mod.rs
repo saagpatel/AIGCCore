@@ -1,3 +1,4 @@
+pub mod binder;
 pub mod control_library;
 pub mod model;
 pub mod narrative;

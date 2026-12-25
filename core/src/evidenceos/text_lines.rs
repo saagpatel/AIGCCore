@@ -38,8 +38,8 @@ pub fn whole_text_range(raw: &str) -> CoreResult<(u64, u64)> {
     }
 }
 
-fn check_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<()> {
-    let last = line_count(raw);
+/// Refuse a range that does not exist in a text with `last` lines.
+pub fn check_line_range(last: u64, start_line: u64, end_line: u64) -> CoreResult<()> {
     if start_line < 1 || end_line < start_line {
         return Err(CoreError::EvidenceOsValidation(format!(
             "line range {start_line}-{end_line} is invalid: lines start at 1 and the end cannot come before the start"
@@ -51,6 +51,10 @@ fn check_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<()> {
         )));
     }
     Ok(())
+}
+
+fn check_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<()> {
+    check_line_range(line_count(raw), start_line, end_line)
 }
 
 /// The words on lines `start_line..=end_line` of `raw`, joined with `\n`.
@@ -65,15 +69,25 @@ pub fn lines_in_range(raw: &str, start_line: u64, end_line: u64) -> CoreResult<S
     Ok(selected.join("\n"))
 }
 
+/// The `locator` object of a `TEXT_LINE_RANGE_V1` citation, from a hash and a
+/// range that have already been checked against the text.
+pub fn locator_value(start_line: u64, end_line: u64, text_sha256: &str) -> Value {
+    json!({
+        "start_line": start_line,
+        "end_line": end_line,
+        "text_sha256": text_sha256,
+    })
+}
+
 /// Build the `locator` object of a `TEXT_LINE_RANGE_V1` citation. The range
 /// must exist in `raw`.
 pub fn text_line_locator(raw: &str, start_line: u64, end_line: u64) -> CoreResult<Value> {
     check_range(raw, start_line, end_line)?;
-    Ok(json!({
-        "start_line": start_line,
-        "end_line": end_line,
-        "text_sha256": normalized_text_sha256(raw),
-    }))
+    Ok(locator_value(
+        start_line,
+        end_line,
+        &normalized_text_sha256(raw),
+    ))
 }
 
 #[cfg(test)]

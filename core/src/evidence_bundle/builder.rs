@@ -62,6 +62,14 @@ impl EvidenceBundleBuilder {
             write_json_value(attachments_dir.join("redactions_map.json"), v)?;
         }
 
+        for (rel, bytes, _content_type) in &inputs.attachments.extra_files {
+            let p = contained_attachment_path(bundle_root, pack_id, rel)?;
+            if let Some(parent) = p.parent() {
+                create_contained_dirs(bundle_root, parent)?;
+            }
+            write_create_new_or_identical(&p, bytes)?;
+        }
+
         // inputs_snapshot
         let inputs_snap = bundle_root.join("inputs_snapshot");
         create_contained_dirs(bundle_root, &inputs_snap)?;
@@ -170,6 +178,28 @@ impl TryFrom<(&PackId<'_>, &str)> for RelativeDeliverablePath {
     }
 }
 
+/// Extra files may go under this pack's attachments, or under the extension
+/// path the lock addendum gives carried input bytes (`inputs_snapshot/artifacts/`).
+fn contained_attachment_path(root: &Path, pack_id: PackId<'_>, rel: &str) -> CoreResult<PathBuf> {
+    let relative = Path::new(rel);
+    let attachments = format!("exports/{}/attachments/", pack_id.0);
+    let allowed = [attachments.as_str(), "inputs_snapshot/artifacts/"];
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        || !allowed
+            .iter()
+            .any(|prefix| rel.starts_with(prefix) && rel.len() > prefix.len())
+    {
+        return Err(crate::error::CoreError::InvalidInput(
+            "INVALID_ATTACHMENT_PATH: path must be a normalized path under this pack's attachments or inputs_snapshot/artifacts"
+                .into(),
+        ));
+    }
+    Ok(root.join(relative))
+}
+
 fn contained_deliverable_path(root: &Path, pack_id: PackId<'_>, rel: &str) -> CoreResult<PathBuf> {
     let relative = RelativeDeliverablePath::try_from((&pack_id, rel))?;
     Ok(root.join(relative.0))
@@ -269,6 +299,33 @@ mod path_tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn attachment_paths_reject_absolute_traversal_and_wrong_pack() {
+        let root = Path::new("/tmp/bundle");
+        let pack = PackId::try_from("pack").unwrap();
+        for invalid in [
+            "/tmp/escape",
+            "exports/pack/attachments/../../escape",
+            "exports/other/attachments/file.txt",
+            "exports/pack/attachments/",
+            "exports/pack/deliverables/file.txt",
+        ] {
+            assert!(
+                contained_attachment_path(root, pack, invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(
+            contained_attachment_path(root, pack, "exports/pack/attachments/binder.html").is_ok()
+        );
+        assert!(contained_attachment_path(
+            root,
+            pack,
+            "inputs_snapshot/artifacts/a_src_01_ab/bytes"
+        )
+        .is_ok());
     }
 
     #[cfg(unix)]

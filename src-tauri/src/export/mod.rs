@@ -298,6 +298,7 @@ pub(crate) fn generate_evidenceos_bundle(
             templates_used_json: generated.templates_used_json,
             citations_map_json: Some(generated.citations_map_json),
             redactions_map_json: Some(generated.redactions_map_json),
+            extra_files: vec![],
         },
     };
 

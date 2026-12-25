@@ -476,6 +476,7 @@ fn make_self_audit_inputs(bundle_root: &Path, policy_mode: PolicyMode) -> Eviden
             templates_used_json: templates_used,
             citations_map_json: Some(citations_map),
             redactions_map_json: Some(redactions_map),
+            extra_files: vec![],
         },
     }
 }
@@ -744,6 +745,7 @@ fn make_evidenceos_inputs(policy_mode: PolicyMode) -> EvidenceBundleInputs {
             templates_used_json: generated.templates_used_json,
             citations_map_json: Some(generated.citations_map_json),
             redactions_map_json: Some(generated.redactions_map_json),
+            extra_files: vec![],
         },
     }
 }

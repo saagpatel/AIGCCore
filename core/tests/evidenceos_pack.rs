@@ -575,6 +575,7 @@ fn make_inputs(bundle_root: &Path) -> Result<EvidenceBundleInputs, Box<dyn std::
             templates_used_json: pack_artifacts.templates_used_json,
             citations_map_json: Some(pack_artifacts.citations_map_json),
             redactions_map_json: Some(pack_artifacts.redactions_map_json),
+            extra_files: vec![],
         },
     })
 }
