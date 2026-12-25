@@ -245,3 +245,16 @@ test("a git failure fails the check instead of passing it", () => {
     /git failed/,
   );
 });
+
+test("a test-only struct field does not turn the code after it into test code", () => {
+  const source = `struct Store {
+    path: String,
+    #[cfg(test)]
+    hook: u8,
+}
+
+fn production() -> i32 { 2 }
+`;
+  assert.deepEqual(check({ ...audit, source, patch: "@@ -7 +7 @@\n" }), missingTests);
+  assert.deepEqual(check({ ...audit, source, patch: "@@ -4 +4 @@\n" }), []);
+});

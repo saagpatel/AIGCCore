@@ -83,9 +83,11 @@ function* rustTestRanges(source) {
     } else if (start !== undefined) {
       if ("{([".includes(token)) depth++;
       if ("})]".includes(token)) depth--;
-      if (depth === 0 && (token === "}" || token === ";")) {
+      // Below zero, the block around a marked field or match arm has closed.
+      if (depth < 0 || (depth === 0 && (token === "}" || token === ";"))) {
         yield [start, tokens.lastIndex];
         start = undefined;
+        depth = 0;
       }
     }
   }
