@@ -62,6 +62,9 @@ jobs:
       - name: Test Rust
         run: cargo test --workspace --locked
 
+      - name: Test policy rule
+        run: pnpm test:ci-policy
+
       - name: Policy checks
         run: node scripts/ci/require-tests-and-docs.mjs
 
