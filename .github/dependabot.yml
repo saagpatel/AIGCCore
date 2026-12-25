@@ -22,5 +22,6 @@ updates:
       codeql-action:
         patterns:
           - "github/codeql-action*"
+        update-types: [minor, patch]
       minor-and-patch:
         update-types: [minor, patch]
