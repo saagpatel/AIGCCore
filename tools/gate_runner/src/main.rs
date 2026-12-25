@@ -721,7 +721,7 @@ fn make_evidenceos_inputs(policy_mode: PolicyMode) -> EvidenceBundleInputs {
             policy_mode,
             determinism: DeterminismPolicy {
                 enabled: determinism_enabled,
-                pdf_determinism_enabled: false,
+                pdf_determinism_enabled: determinism_enabled,
             },
             export_profile: ExportProfile {
                 inputs: InputExportProfile::HASH_ONLY,
