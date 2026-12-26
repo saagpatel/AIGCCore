@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { checkResults, checkUnitResults, selectTests } from "./test-affected";
 
@@ -208,7 +209,7 @@ test("each selected spec must report its own passing cases", () => {
 });
 
 test("focused checks refuse inherited filters before running window validation", () => {
-  const env = { ...process.env, NODE_OPTIONS: "--test-name-pattern=usable" };
+  const env = { ...process.env, NODE_OPTIONS: "--test-forbid-only --test-name-pattern=usable" };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(
     process.execPath,
@@ -238,7 +239,7 @@ test("focused checks reject nested it.only in a selected Node file", (context) =
     `import { describe, it } from "node:test";
 describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
   );
-  const env = { ...process.env };
+  const env = { ...process.env, NODE_OPTIONS: "--test-forbid-only" };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
     cwd: dir,
@@ -256,4 +257,20 @@ test("a passing file record is not evidence of registered Node tests", () => {
     assert.throws(() => checkResults(tap(name), false, selected), /nonempty/);
   }
   checkResults(tap("accepts a change with tests"), false, selected);
+});
+
+test("a new browser install in a build script selects the repository policy", async (context) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "affected-policy-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(resolve(dir, "scripts/ci"), { recursive: true });
+  const selector = resolve(dir, "scripts/selector.mjs");
+  copyFileSync(resolve(repositoryRoot, "scripts/test-affected"), selector);
+  const { selectTests: choose } = await import(pathToFileURL(selector).href);
+  const build = "scripts/local-build.mjs";
+  const local = "scripts/local-build.test.mjs";
+  const policy = "scripts/ci/playwright-install.test.mjs";
+  for (const file of [build, local, policy]) writeFileSync(resolve(dir, file), "");
+  assert.deepEqual(choose([build]), [local]);
+  writeFileSync(resolve(dir, build), ["playwright", "install", "chromium"].join(" "));
+  assert.deepEqual(choose([build]), [local, policy]);
 });
