@@ -212,23 +212,25 @@ const supportsForbid = process.allowedNodeEnvironmentFlags.has("--test-forbid-on
 const focusOption = supportsForbid ? "--test-forbid-only" : "";
 
 test("focused checks refuse inherited filters before running window validation", () => {
-  const env = {
-    ...process.env,
-    NODE_OPTIONS: [focusOption, "--test-name-pattern=usable"].filter(Boolean).join(" "),
-  };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(
-    process.execPath,
-    ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
-    {
-      cwd: repositoryRoot,
-      env,
-      encoding: "utf8",
-    },
-  );
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
-  assert.equal(result.stdout, "");
+  for (const filter of ["--test-name-pattern=usable", String.raw`"--te\st-name-pattern=usable"`]) {
+    const env = {
+      ...process.env,
+      NODE_OPTIONS: [focusOption, filter].filter(Boolean).join(" "),
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
+      {
+        cwd: repositoryRoot,
+        env,
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
+    assert.equal(result.stdout, "");
+  }
 });
 
 test("focused checks reject nested and late focus with or without inherited protection", (context) => {
