@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { checkResults, checkUnitResults, selectTests } from "./test-affected";
 
 import {
   FAST_COMMANDS,
@@ -118,4 +120,140 @@ test("rollback identity changes when source revision changes", () => {
     manifestIdentitySha256(manifest),
     manifestIdentitySha256({ ...manifest, revision: "current" }),
   );
+});
+
+test("affected paths union shared specs across static and dynamic imports", () => {
+  assert.deepEqual(
+    selectTests([
+      "src/ui/authorityIntegrityContract.ts",
+      "src/ui/authorityIntegrity.ts",
+      "src/ui/packs/EvidenceAuthorityNotice.tsx",
+      "src/main.tsx",
+    ]),
+    [
+      "src/ui/authorityIntegrity.spec.ts",
+      "tests/unit/security/authorityIntegrityFuzzing.spec.ts",
+      "src/ui/App.spec.tsx",
+      "src/main.spec.tsx",
+    ],
+  );
+});
+
+test("affected paths include on-disk inputs and deduplicate explicit targets", () => {
+  assert.deepEqual(
+    selectTests([
+      "scripts/ci/require-tests-and-docs.mjs",
+      "scripts/ci/playwright-install.test.mjs",
+      "tests/unit/evidenceOsRunInputSchema.spec.ts",
+      ".lighthouserc.json",
+      "scripts/lighthouse/ready-pattern.test.mjs",
+      "core/tests/vault_storage.rs",
+    ]),
+    [
+      "scripts/ci/require-tests-and-docs.test.mjs",
+      "scripts/ci/playwright-install.test.mjs",
+      "tests/unit/evidenceOsRunInputSchema.spec.ts",
+      "scripts/lighthouse/ready-pattern.test.mjs",
+      "scripts/lighthouse/upload-policy.test.mjs",
+      "core/tests/vault_storage.rs",
+    ],
+  );
+});
+
+test("affected selection rejects empty, missing and partially unmapped changes", () => {
+  assert.throws(() => selectTests([]), /at least one/);
+  assert.throws(() => selectTests(["src/ui/packs/types.ts"]), /ui:typecheck/);
+  assert.throws(() => selectTests(["core/tests/missing_example.rs"]), /Missing/);
+  for (const path of ["../src/main.tsx", "--help", "core/src/lib.rs", "package.json"]) {
+    assert.throws(() => selectTests(["src/main.tsx", path]), /Unsupported/);
+  }
+});
+
+test("affected results reject empty files, skips and focused runs even on exit zero", () => {
+  const passed = "ok 1 - runs\n";
+  for (const line of [
+    "ok 2 - omitted # SKIP",
+    "ok 2 - unfinished # TODO",
+    "# 'only' and 'runOnly' require the --test-only command-line option.",
+    "ok 1 - scripts/local-build.test.mjs",
+    "not ok 2 - unfinished # TODO\n# pass 1\n# todo 1",
+    "# todo 1",
+    "# skipped 1",
+    "# pass 0",
+    "  1..0",
+  ]) {
+    assert.throws(
+      () => checkResults(passed + line, false, "scripts/local-build.test.mjs"),
+      /nonempty/,
+    );
+  }
+  const rust = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;";
+  checkResults(rust, true);
+  assert.throws(() => checkResults(rust.replace("0 ignored", "1 ignored"), true), /complete/);
+});
+
+test("each selected spec must report its own passing cases", () => {
+  const paths = ["src/main.spec.tsx", "src/ui/App.spec.tsx"];
+  const spec = (path, states = ["passed"]) => ({
+    moduleId: resolve(repositoryRoot, path),
+    state: () => "passed",
+    children: { allTests: () => states.map((state) => ({ result: () => ({ state }) })) },
+  });
+  const verify = (...testModules) => checkUnitResults(paths, { testModules, unhandledErrors: [] });
+  verify(spec(paths[1]), spec(paths[0]));
+  assert.throws(() => verify(spec(paths[0])), /Missing spec/);
+  for (const bad of [spec(paths[0]), spec(paths[1], []), spec(paths[1], ["passed", "skipped"])]) {
+    assert.throws(() => verify(spec(paths[0]), bad), /incomplete spec/);
+  }
+});
+
+test("focused checks refuse inherited filters before running window validation", () => {
+  const env = { ...process.env, NODE_OPTIONS: "--test-name-pattern=usable" };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
+    {
+      cwd: repositoryRoot,
+      env,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
+  assert.equal(result.stdout, "");
+});
+
+test("focused checks reject nested it.only in a selected Node file", (context) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "affected-focus-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(resolve(dir, "scripts"));
+  copyFileSync(
+    resolve(repositoryRoot, "scripts/test-affected"),
+    resolve(dir, "scripts/test-affected"),
+  );
+  const file = "scripts/tauri-window-config.test.mjs";
+  writeFileSync(
+    resolve(dir, file),
+    `import { describe, it } from "node:test";
+describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
+  );
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /forbidOnly|forbid-only/);
+});
+
+test("a passing file record is not evidence of registered Node tests", () => {
+  const selected = "scripts/ci/require-tests-and-docs.test.mjs";
+  const tap = (name) => `TAP version 13\nok 1 - ${name}\n1..1\n# tests 1\n# pass 1\n# fail 0\n`;
+  for (const name of [selected, selected.replaceAll("/", "\\\\"), selected.replaceAll("/", "\\")]) {
+    assert.throws(() => checkResults(tap(name), false, selected), /nonempty/);
+  }
+  checkResults(tap("accepts a change with tests"), false, selected);
 });

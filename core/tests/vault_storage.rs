@@ -377,20 +377,17 @@ fn concurrent_create_attempts_cannot_both_succeed() {
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                create_vault(&root, encrypted_cfg("v_race")).map(|vault| {
-                    // Keep the winner alive so it keeps holding its lock.
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    drop(vault);
-                })
+                create_vault(&root, encrypted_cfg("v_race"))
             })
         })
         .collect();
-    let successes = handles
+    // Keep every successful vault (and its lock) until all attempts finish,
+    // even when a competing thread takes a long time to get scheduled.
+    let attempts: Vec<_> = handles
         .into_iter()
         .map(|handle| handle.join().unwrap())
-        .filter(Result::is_ok)
-        .count();
-    assert_eq!(successes, 1);
+        .collect();
+    assert_eq!(attempts.iter().filter(|result| result.is_ok()).count(), 1);
 }
 
 #[test]
