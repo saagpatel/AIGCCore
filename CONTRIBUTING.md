@@ -25,6 +25,24 @@ and `pnpm install --frozen-lockfile`; dependency installation needs registry acc
 Installation runs the Husky `prepare` script, so use an isolated checkout for
 verification when another worktree shares Git configuration.
 
+For a quick local check pass **all** changed paths, relative to the repository
+root, to `scripts/test-affected`. For example:
+
+```bash
+scripts/test-affected src/ui/authorityIntegrityContract.ts scripts/local-build.mjs
+# Use a heavy slot for Rust. Cargo still checks and recompiles changed code.
+scripts/test-affected core/tests/vault_storage.rs
+```
+
+The selector covers known TypeScript sources and specs, build, CI and Lighthouse
+fixtures, and individual Rust core integration test files. It runs each selected
+file in full, including the request fuzz tests for contract changes. Update the
+mapping when imports or fixture dependencies change. Missing, deleted or
+unmapped paths fail before any tests run. For Rust source, shared configuration,
+dependency changes and other unsupported paths, use the broader checks below.
+Type-only edits require `pnpm ui:typecheck`.
+A focused pass never replaces the complete verification lane.
+
 Start with the lane relevant to the change:
 
 ```bash

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
+import { checkResults, selectTests } from "./test-affected";
 
 import {
   FAST_COMMANDS,
@@ -118,4 +119,68 @@ test("rollback identity changes when source revision changes", () => {
     manifestIdentitySha256(manifest),
     manifestIdentitySha256({ ...manifest, revision: "current" }),
   );
+});
+
+test("affected paths union shared specs across static and dynamic imports", () => {
+  assert.deepEqual(
+    selectTests([
+      "src/ui/authorityIntegrityContract.ts",
+      "src/ui/authorityIntegrity.ts",
+      "src/ui/packs/EvidenceAuthorityNotice.tsx",
+      "src/main.tsx",
+    ]),
+    [
+      "src/ui/authorityIntegrity.spec.ts",
+      "tests/unit/security/authorityIntegrityFuzzing.spec.ts",
+      "src/ui/App.spec.tsx",
+      "src/main.spec.tsx",
+    ],
+  );
+});
+
+test("affected paths include on-disk inputs and deduplicate explicit targets", () => {
+  assert.deepEqual(
+    selectTests([
+      "scripts/ci/require-tests-and-docs.mjs",
+      "scripts/ci/playwright-install.test.mjs",
+      "tests/unit/evidenceOsRunInputSchema.spec.ts",
+      ".lighthouserc.json",
+      "scripts/lighthouse/ready-pattern.test.mjs",
+      "core/tests/vault_storage.rs",
+    ]),
+    [
+      "scripts/ci/require-tests-and-docs.test.mjs",
+      "scripts/ci/playwright-install.test.mjs",
+      "tests/unit/evidenceOsRunInputSchema.spec.ts",
+      "scripts/lighthouse/ready-pattern.test.mjs",
+      "scripts/lighthouse/upload-policy.test.mjs",
+      "core/tests/vault_storage.rs",
+    ],
+  );
+});
+
+test("affected selection rejects empty, missing and partially unmapped changes", () => {
+  assert.throws(() => selectTests([]), /at least one/);
+  assert.throws(() => selectTests(["src/ui/packs/types.ts"]), /ui:typecheck/);
+  assert.throws(() => selectTests(["core/tests/missing_example.rs"]), /Missing/);
+  for (const path of ["../src/main.tsx", "--help", "core/src/lib.rs", "package.json"]) {
+    assert.throws(() => selectTests(["src/main.tsx", path]), /Unsupported/);
+  }
+});
+
+test("affected results reject empty files, skips and focused runs even on exit zero", () => {
+  const passed = "ok 1 - runs\n";
+  for (const line of [
+    "ok 2 - omitted # SKIP",
+    "ok 2 - unfinished # TODO",
+    "# 'only' and 'runOnly' require the --test-only command-line option.",
+    "ok 1 - scripts/local-build.test.mjs",
+    "# pass 0",
+    "  1..0",
+  ]) {
+    assert.throws(() => checkResults(passed + line, false), /nonempty/);
+  }
+  const rust = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;";
+  checkResults(rust, true);
+  assert.throws(() => checkResults(rust.replace("0 ignored", "1 ignored"), true), /complete/);
 });

@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+const usage = `Usage: scripts/test-affected PATH [PATH ...]
+Pass repository-relative paths for UI source, unit specs, local build,
+CI policy or Lighthouse fixtures, or core/tests/*.rs. Rust requires a heavy slot.
+Unknown or missing paths require the full verification lane.`;
+
+// Keep explicit edges for dynamic imports and files read from disk.
+const entry = "src/main.spec.tsx";
+const app = ["src/ui/App.spec.tsx", entry];
+const authority = "src/ui/authorityIntegrity.spec.ts";
+const local = "scripts/local-build.test.mjs";
+const edges = new Map([
+  ["src/main.tsx", [entry]],
+  ["src/monitoring/webVitals.ts", ["src/monitoring/webVitals.spec.ts", entry]],
+  ["src/ui/App.tsx", app],
+  ["src/ui/StatusBadge.tsx", app],
+  ["src/ui/packs/EvidenceAuthorityNotice.tsx", app],
+  ["src/ui/authorityIntegrity.ts", [authority]],
+  [
+    "src/ui/authorityIntegrityContract.ts",
+    [authority, "tests/unit/security/authorityIntegrityFuzzing.spec.ts"],
+  ],
+  ["scripts/ci/require-tests-and-docs.mjs", ["scripts/ci/require-tests-and-docs.test.mjs"]],
+  ["scripts/test-affected", [local, "scripts/ci/playwright-install.test.mjs"]],
+  ["scripts/local-build.mjs", [local]],
+  ["scripts/local-doctor.mjs", [local]],
+  ["scripts/local-rollback.mjs", [local]],
+  ["scripts/build-desktop.mjs", ["scripts/build-desktop.test.mjs"]],
+  ["scripts/tauri-window-config.mjs", ["scripts/tauri-window-config.test.mjs"]],
+  ["src-tauri/tauri.conf.json", ["scripts/tauri-window-config.test.mjs"]],
+  [
+    ".lighthouserc.json",
+    ["scripts/lighthouse/ready-pattern.test.mjs", "scripts/lighthouse/upload-policy.test.mjs"],
+  ],
+]);
+
+export function selectTests(paths) {
+  if (!paths.length) throw new Error("Expected at least one changed path");
+  const selected = new Set();
+  const knownTests = new Set([...edges.values()].flat());
+  knownTests.add("tests/unit/evidenceOsRunInputSchema.spec.ts");
+  knownTests.add("tests/unit/security/auditWaiver.spec.ts");
+  knownTests.add("tests/unit/security/dependencyLock.spec.ts");
+  for (const path of paths) {
+    if (path === "src/ui/packs/types.ts") {
+      throw new Error("Type-only change. Run pnpm ui:typecheck and the full verification lane.");
+    }
+    if (edges.has(path)) {
+      for (const test of edges.get(path)) selected.add(test);
+    } else if (knownTests.has(path) || /^core\/tests\/[a-z0-9_]+\.rs$/.test(path)) {
+      selected.add(path);
+    } else {
+      throw new Error(`Unsupported path: ${path}`);
+    }
+  }
+  for (const path of new Set([...paths, ...selected])) {
+    const file = resolve(root, path);
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile() || realpathSync(file) !== file) {
+      throw new Error(`Missing or indirect path: ${path}`);
+    }
+  }
+  return [...selected];
+}
+
+// Successful exits can include skipped cases or an empty Node test file.
+export function checkResults(output, rust) {
+  if (rust) {
+    if (
+      !/^test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;/m.test(
+        output,
+      )
+    ) {
+      throw new Error("Expected a complete Rust test target");
+    }
+  } else if (
+    /^\s*1\.\.0\s*$/m.test(output) ||
+    /^# pass 0$|^# 'only' and 'runOnly'/m.test(output) ||
+    !/^ok [1-9]\d* - /m.test(output) ||
+    /^\s*ok \d+ - .* # (SKIP|TODO)\b/m.test(output) ||
+    /^ok \d+ - scripts\/\S+\.test\.mjs$/m.test(output)
+  ) {
+    throw new Error("Expected nonempty test files without skips, todos or focus");
+  }
+}
+
+function run(command, args) {
+  const child = spawnSync(command, args, {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (child.error) throw child.error;
+  process.stdout.write(child.stdout);
+  if (child.status !== 0) process.exit(child.status ?? 1);
+  checkResults(child.stdout, command === "cargo");
+}
+
+function main(paths) {
+  if (paths.length === 1 && paths[0] === "--help") {
+    console.log(usage);
+    return 0;
+  }
+  const selected = selectTests(paths);
+  const unit = selected.filter((t) => t.endsWith(".ts") || t.endsWith(".tsx"));
+  const scripts = selected.filter((t) => t.endsWith(".mjs"));
+  const rust = selected.filter((t) => t.endsWith(".rs"));
+  if (unit.length) {
+    run(process.execPath, [
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "--config",
+      "vitest.config.ts",
+      "--maxWorkers=4",
+      "--allowOnly=false",
+      "--reporter=tap",
+      ...unit,
+    ]);
+  }
+  for (const test of scripts) {
+    run(process.execPath, ["--test", "--test-reporter=tap", test]);
+  }
+  for (const test of rust) {
+    const target = test.slice("core/tests/".length, -3);
+    run("cargo", [
+      "test",
+      "--locked",
+      "--offline",
+      "-p",
+      "aigc_core",
+      "--jobs",
+      "4",
+      "--test",
+      target,
+      "--",
+      "--test-threads=4",
+    ]);
+  }
+  return 0;
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    console.error(usage);
+    process.exitCode = 2;
+  }
+}
