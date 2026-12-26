@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
-import { checkResults, selectTests } from "./test-affected";
+import { checkResults, checkUnitResults, selectTests } from "./test-affected";
 
 import {
   FAST_COMMANDS,
@@ -175,6 +175,9 @@ test("affected results reject empty files, skips and focused runs even on exit z
     "ok 2 - unfinished # TODO",
     "# 'only' and 'runOnly' require the --test-only command-line option.",
     "ok 1 - scripts/local-build.test.mjs",
+    "not ok 2 - unfinished # TODO\n# pass 1\n# todo 1",
+    "# todo 1",
+    "# skipped 1",
     "# pass 0",
     "  1..0",
   ]) {
@@ -183,4 +186,19 @@ test("affected results reject empty files, skips and focused runs even on exit z
   const rust = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;";
   checkResults(rust, true);
   assert.throws(() => checkResults(rust.replace("0 ignored", "1 ignored"), true), /complete/);
+});
+
+test("each selected spec must report its own passing cases", () => {
+  const paths = ["src/main.spec.tsx", "src/ui/App.spec.tsx"];
+  const spec = (path, states = ["passed"]) => ({
+    moduleId: resolve(repositoryRoot, path),
+    state: () => "passed",
+    children: { allTests: () => states.map((state) => ({ result: () => ({ state }) })) },
+  });
+  const verify = (...testModules) => checkUnitResults(paths, { testModules, unhandledErrors: [] });
+  verify(spec(paths[1]), spec(paths[0]));
+  assert.throws(() => verify(spec(paths[0])), /Missing spec/);
+  for (const bad of [spec(paths[0]), spec(paths[1], []), spec(paths[1], ["passed", "skipped"])]) {
+    assert.throws(() => verify(spec(paths[0]), bad), /incomplete spec/);
+  }
 });

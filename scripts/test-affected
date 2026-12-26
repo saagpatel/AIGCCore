@@ -81,7 +81,7 @@ export function checkResults(output, rust) {
     /^\s*1\.\.0\s*$/m.test(output) ||
     /^# pass 0$|^# 'only' and 'runOnly'/m.test(output) ||
     !/^ok [1-9]\d* - /m.test(output) ||
-    /^\s*ok \d+ - .* # (SKIP|TODO)\b/m.test(output) ||
+    /^\s*(?:not )?ok \d+ - .* # (SKIP|TODO)\b|^# (?:todo|skipped) [1-9]\d*\b/m.test(output) ||
     /^ok \d+ - scripts\/\S+\.test\.mjs$/m.test(output)
   ) {
     throw new Error("Expected nonempty test files without skips, todos or focus");
@@ -100,7 +100,24 @@ function run(command, args) {
   checkResults(child.stdout, command === "cargo");
 }
 
-function main(paths) {
+export function checkUnitResults(paths, { testModules, unhandledErrors }) {
+  const missing = new Set(paths.map((path) => resolve(root, path)));
+  if (unhandledErrors.length) throw new Error("Unhandled Vitest errors");
+  for (const file of testModules) {
+    const cases = [...file.children.allTests()];
+    if (
+      !missing.delete(resolve(file.moduleId)) ||
+      file.state() !== "passed" ||
+      !cases.length ||
+      cases.some((test) => test.result().state !== "passed")
+    ) {
+      throw new Error("Unexpected or incomplete spec: " + file.moduleId);
+    }
+  }
+  if (missing.size) throw new Error("Missing spec results: " + [...missing].join(", "));
+}
+
+async function main(paths) {
   if (paths.length === 1 && paths[0] === "--help") {
     console.log(usage);
     return 0;
@@ -110,16 +127,19 @@ function main(paths) {
   const scripts = selected.filter((t) => t.endsWith(".mjs"));
   const rust = selected.filter((t) => t.endsWith(".rs"));
   if (unit.length) {
-    run(process.execPath, [
-      "node_modules/vitest/vitest.mjs",
-      "run",
-      "--config",
-      "vitest.config.ts",
-      "--maxWorkers=4",
-      "--allowOnly=false",
-      "--reporter=tap",
-      ...unit,
-    ]);
+    const { createVitest } = await import("vitest/node");
+    const runner = await createVitest({
+      root,
+      config: resolve(root, "vitest.config.ts"),
+      watch: false,
+      maxWorkers: 4,
+      allowOnly: false,
+    });
+    try {
+      checkUnitResults(unit, await runner.start(unit));
+    } finally {
+      await runner.close();
+    }
   }
   for (const test of scripts) {
     run(process.execPath, ["--test", "--test-reporter=tap", test]);
@@ -145,7 +165,7 @@ function main(paths) {
 
 if (import.meta.main) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     console.error(error.message);
     console.error(usage);
