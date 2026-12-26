@@ -164,7 +164,12 @@ async function main(paths) {
     }
   }
   for (const test of scripts) {
-    run(process.execPath, ["--test", "--test-forbid-only", "--test-reporter=tap", test]);
+    // Some macOS build tools launch Node 24. Its TAP focus diagnostic
+    // is checked above even when the native rejection flag is unavailable.
+    const forbid = process.allowedNodeEnvironmentFlags.has("--test-forbid-only")
+      ? ["--test-forbid-only"]
+      : [];
+    run(process.execPath, ["--test", ...forbid, "--test-reporter=tap", test]);
   }
   for (const test of rust) {
     const target = test.slice("core/tests/".length, -3);

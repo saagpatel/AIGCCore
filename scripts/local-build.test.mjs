@@ -208,8 +208,14 @@ test("each selected spec must report its own passing cases", () => {
   }
 });
 
+const supportsForbid = process.allowedNodeEnvironmentFlags.has("--test-forbid-only");
+const focusOption = supportsForbid ? "--test-forbid-only" : "";
+
 test("focused checks refuse inherited filters before running window validation", () => {
-  const env = { ...process.env, NODE_OPTIONS: "--test-forbid-only --test-name-pattern=usable" };
+  const env = {
+    ...process.env,
+    NODE_OPTIONS: [focusOption, "--test-name-pattern=usable"].filter(Boolean).join(" "),
+  };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(
     process.execPath,
@@ -239,15 +245,21 @@ test("focused checks reject nested it.only in a selected Node file", (context) =
     `import { describe, it } from "node:test";
 describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
   );
-  const env = { ...process.env, NODE_OPTIONS: "--test-forbid-only" };
+  const env = { ...process.env, NODE_OPTIONS: focusOption };
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
     cwd: dir,
     env,
     encoding: "utf8",
   });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /forbidOnly|forbid-only/);
+  if (supportsForbid) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /forbidOnly|forbid-only/);
+  } else {
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /'only' and 'runOnly'/);
+    assert.match(result.stderr, /without skips, todos or focus/);
+  }
 });
 
 test("a passing file record is not evidence of registered Node tests", () => {
