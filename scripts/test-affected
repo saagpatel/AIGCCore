@@ -79,7 +79,7 @@ export function checkResults(output, rust) {
     }
   } else if (
     /^\s*1\.\.0\s*$/m.test(output) ||
-    /^# pass 0$|^# 'only' and 'runOnly'/m.test(output) ||
+    /^# pass 0$|^\s*# 'only' and 'runOnly'/m.test(output) ||
     !/^ok [1-9]\d* - /m.test(output) ||
     /^\s*(?:not )?ok \d+ - .* # (SKIP|TODO)\b|^# (?:todo|skipped) [1-9]\d*\b/m.test(output) ||
     /^ok \d+ - scripts\/\S+\.test\.mjs$/m.test(output)
@@ -126,6 +126,12 @@ async function main(paths) {
   const unit = selected.filter((t) => t.endsWith(".ts") || t.endsWith(".tsx"));
   const scripts = selected.filter((t) => t.endsWith(".mjs"));
   const rust = selected.filter((t) => t.endsWith(".rs"));
+  // Node accepts underscores and quoted option names. Filters can hide cases
+  // without increasing the skip count, so refuse them before running any lane.
+  const options = (process.env.NODE_OPTIONS ?? "").replaceAll('"', "").replaceAll("_", "-");
+  if (scripts.length && /--(?:experimental-)?test-/.test(options)) {
+    throw new Error("Remove test flags from NODE_OPTIONS to run complete files");
+  }
   if (unit.length) {
     const { createVitest } = await import("vitest/node");
     const runner = await createVitest({
@@ -142,7 +148,7 @@ async function main(paths) {
     }
   }
   for (const test of scripts) {
-    run(process.execPath, ["--test", "--test-reporter=tap", test]);
+    run(process.execPath, ["--test", "--test-forbid-only", "--test-reporter=tap", test]);
   }
   for (const test of rust) {
     const target = test.slice("core/tests/".length, -3);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -201,4 +202,46 @@ test("each selected spec must report its own passing cases", () => {
   for (const bad of [spec(paths[0]), spec(paths[1], []), spec(paths[1], ["passed", "skipped"])]) {
     assert.throws(() => verify(spec(paths[0]), bad), /incomplete spec/);
   }
+});
+
+test("focused checks refuse inherited filters before running window validation", () => {
+  const env = { ...process.env, NODE_OPTIONS: "--test-name-pattern=usable" };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
+    {
+      cwd: repositoryRoot,
+      env,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
+  assert.equal(result.stdout, "");
+});
+
+test("focused checks reject nested it.only in a selected Node file", (context) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "affected-focus-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(resolve(dir, "scripts"));
+  copyFileSync(
+    resolve(repositoryRoot, "scripts/test-affected"),
+    resolve(dir, "scripts/test-affected"),
+  );
+  const file = "scripts/tauri-window-config.test.mjs";
+  writeFileSync(
+    resolve(dir, file),
+    `import { describe, it } from "node:test";
+describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
+  );
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
+    cwd: dir,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /forbidOnly|forbid-only/);
 });
