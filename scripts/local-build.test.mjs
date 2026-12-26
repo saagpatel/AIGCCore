@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { checkResults, checkUnitResults, selectTests } from "./test-affected";
 
@@ -207,24 +208,32 @@ test("each selected spec must report its own passing cases", () => {
   }
 });
 
+const supportsForbid = process.allowedNodeEnvironmentFlags.has("--test-forbid-only");
+const focusOption = supportsForbid ? "--test-forbid-only" : "";
+
 test("focused checks refuse inherited filters before running window validation", () => {
-  const env = { ...process.env, NODE_OPTIONS: "--test-name-pattern=usable" };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(
-    process.execPath,
-    ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
-    {
-      cwd: repositoryRoot,
-      env,
-      encoding: "utf8",
-    },
-  );
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
-  assert.equal(result.stdout, "");
+  for (const filter of ["--test-name-pattern=usable", String.raw`"--te\st-name-pattern=usable"`]) {
+    const env = {
+      ...process.env,
+      NODE_OPTIONS: [focusOption, filter].filter(Boolean).join(" "),
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/test-affected", "scripts/tauri-window-config.test.mjs"],
+      {
+        cwd: repositoryRoot,
+        env,
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /Remove test flags from NODE_OPTIONS/);
+    assert.equal(result.stdout, "");
+  }
 });
 
-test("focused checks reject nested it.only in a selected Node file", (context) => {
+test("focused checks reject nested and late focus with or without inherited protection", (context) => {
   const dir = mkdtempSync(resolve(tmpdir(), "affected-focus-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(resolve(dir, "scripts"));
@@ -233,20 +242,31 @@ test("focused checks reject nested it.only in a selected Node file", (context) =
     resolve(dir, "scripts/test-affected"),
   );
   const file = "scripts/tauri-window-config.test.mjs";
-  writeFileSync(
-    resolve(dir, file),
+  for (const fixture of [
     `import { describe, it } from "node:test";
 describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
-  );
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /forbidOnly|forbid-only/);
+    `import test from "node:test";
+test("parent", async (t) => { await t.test("last", () => {}); t.runOnly(true); });`,
+  ]) {
+    writeFileSync(resolve(dir, file), fixture);
+    for (const options of new Set(["", focusOption])) {
+      const env = { ...process.env, NODE_OPTIONS: options };
+      delete env.NODE_TEST_CONTEXT;
+      const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      });
+      if (supportsForbid) {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stdout, /forbidOnly|forbid-only/);
+      } else {
+        assert.equal(result.status, 2, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.match(result.stderr, /Use Node 26 with --test-forbid-only/);
+      }
+    }
+  }
 });
 
 test("a passing file record is not evidence of registered Node tests", () => {
@@ -256,4 +276,20 @@ test("a passing file record is not evidence of registered Node tests", () => {
     assert.throws(() => checkResults(tap(name), false, selected), /nonempty/);
   }
   checkResults(tap("accepts a change with tests"), false, selected);
+});
+
+test("a new browser install in a build script selects the repository policy", async (context) => {
+  const dir = mkdtempSync(resolve(tmpdir(), "affected-policy-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(resolve(dir, "scripts/ci"), { recursive: true });
+  const selector = resolve(dir, "scripts/selector.mjs");
+  copyFileSync(resolve(repositoryRoot, "scripts/test-affected"), selector);
+  const { selectTests: choose } = await import(pathToFileURL(selector).href);
+  const build = "scripts/local-build.mjs";
+  const local = "scripts/local-build.test.mjs";
+  const policy = "scripts/ci/playwright-install.test.mjs";
+  for (const file of [build, local, policy]) writeFileSync(resolve(dir, file), "");
+  assert.deepEqual(choose([build]), [local]);
+  writeFileSync(resolve(dir, build), ["playwright", "install", "chromium"].join(" "));
+  assert.deepEqual(choose([build]), [local, policy]);
 });
