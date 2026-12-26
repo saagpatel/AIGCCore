@@ -41,6 +41,8 @@ mapping when imports or fixture dependencies change. Missing, deleted or
 unmapped paths fail before any tests run. For Rust source, shared configuration,
 dependency changes and other unsupported paths, use the broader checks below.
 Type-only edits require `pnpm ui:typecheck`.
+Use the pinned Node 26 for focused Node tests. The selector refuses runtimes
+without native `--test-forbid-only` support before launching any test.
 A focused pass never replaces the complete verification lane.
 
 Start with the lane relevant to the change:

@@ -231,7 +231,7 @@ test("focused checks refuse inherited filters before running window validation",
   assert.equal(result.stdout, "");
 });
 
-test("focused checks reject nested it.only in a selected Node file", (context) => {
+test("focused checks reject nested and late focus with or without inherited protection", (context) => {
   const dir = mkdtempSync(resolve(tmpdir(), "affected-focus-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(resolve(dir, "scripts"));
@@ -240,25 +240,30 @@ test("focused checks reject nested it.only in a selected Node file", (context) =
     resolve(dir, "scripts/test-affected"),
   );
   const file = "scripts/tauri-window-config.test.mjs";
-  writeFileSync(
-    resolve(dir, file),
+  for (const fixture of [
     `import { describe, it } from "node:test";
 describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); });`,
-  );
-  const env = { ...process.env, NODE_OPTIONS: focusOption };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-  });
-  if (supportsForbid) {
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /forbidOnly|forbid-only/);
-  } else {
-    assert.equal(result.status, 2, result.stderr);
-    assert.match(result.stdout, /'only' and 'runOnly'/);
-    assert.match(result.stderr, /without skips, todos or focus/);
+    `import test from "node:test";
+test("parent", async (t) => { await t.test("last", () => {}); t.runOnly(true); });`,
+  ]) {
+    writeFileSync(resolve(dir, file), fixture);
+    for (const options of new Set(["", focusOption])) {
+      const env = { ...process.env, NODE_OPTIONS: options };
+      delete env.NODE_TEST_CONTEXT;
+      const result = spawnSync(process.execPath, ["scripts/test-affected", file], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+      });
+      if (supportsForbid) {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stdout, /forbidOnly|forbid-only/);
+      } else {
+        assert.equal(result.status, 2, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.match(result.stderr, /Use Node 26 with --test-forbid-only/);
+      }
+    }
   }
 });
 
