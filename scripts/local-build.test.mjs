@@ -182,7 +182,10 @@ test("affected results reject empty files, skips and focused runs even on exit z
     "# pass 0",
     "  1..0",
   ]) {
-    assert.throws(() => checkResults(passed + line, false), /nonempty/);
+    assert.throws(
+      () => checkResults(passed + line, false, "scripts/local-build.test.mjs"),
+      /nonempty/,
+    );
   }
   const rust = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;";
   checkResults(rust, true);
@@ -244,4 +247,13 @@ describe("suite", () => { it.only("focused", () => {}); it("other", () => {}); }
   });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /forbidOnly|forbid-only/);
+});
+
+test("a passing file record is not evidence of registered Node tests", () => {
+  const selected = "scripts/ci/require-tests-and-docs.test.mjs";
+  const tap = (name) => `TAP version 13\nok 1 - ${name}\n1..1\n# tests 1\n# pass 1\n# fail 0\n`;
+  for (const name of [selected, selected.replaceAll("/", "\\\\"), selected.replaceAll("/", "\\")]) {
+    assert.throws(() => checkResults(tap(name), false, selected), /nonempty/);
+  }
+  checkResults(tap("accepts a change with tests"), false, selected);
 });

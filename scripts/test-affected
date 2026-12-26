@@ -68,7 +68,16 @@ export function selectTests(paths) {
 }
 
 // Successful exits can include skipped cases or an empty Node test file.
-export function checkResults(output, rust) {
+function fileOnly(output, selected) {
+  // Node treats a file without registered tests as a passing test named
+  // after the file. TAP escapes Windows separators as double backslashes.
+  const normalize = (name) => resolve(root, name.replace(/\\+/g, "/"));
+  return [...output.matchAll(/^ok \d+ - (.+)$/gm)].some(
+    ([, name]) => normalize(name) === normalize(selected),
+  );
+}
+
+export function checkResults(output, rust, selected) {
   if (rust) {
     if (
       !/^test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;/m.test(
@@ -82,7 +91,7 @@ export function checkResults(output, rust) {
     /^# pass 0$|^\s*# 'only' and 'runOnly'/m.test(output) ||
     !/^ok [1-9]\d* - /m.test(output) ||
     /^\s*(?:not )?ok \d+ - .* # (SKIP|TODO)\b|^# (?:todo|skipped) [1-9]\d*\b/m.test(output) ||
-    /^ok \d+ - scripts\/\S+\.test\.mjs$/m.test(output)
+    fileOnly(output, selected)
   ) {
     throw new Error("Expected nonempty test files without skips, todos or focus");
   }
@@ -97,7 +106,7 @@ function run(command, args) {
   if (child.error) throw child.error;
   process.stdout.write(child.stdout);
   if (child.status !== 0) process.exit(child.status ?? 1);
-  checkResults(child.stdout, command === "cargo");
+  checkResults(child.stdout, command === "cargo", args.at(-1));
 }
 
 export function checkUnitResults(paths, { testModules, unhandledErrors }) {
