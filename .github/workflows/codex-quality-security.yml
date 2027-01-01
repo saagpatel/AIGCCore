@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: TruffleHog secret scan
-        uses: trufflesecurity/trufflehog@cc79781233d21ea039252e8af972a3f62df6cce2 # main pinned 2026-10-06
+        uses: trufflesecurity/trufflehog@de08ba546b29b41af0a67d8eb5e2e85f60182a3c # main pinned 2026-10-06
         with:
           extra_args: --results=verified
 
