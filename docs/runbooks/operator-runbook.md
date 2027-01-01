@@ -128,7 +128,7 @@ If role assignment is not staffed, treat owner as `Unknown` and escalate directl
 
 Primary reviewer capacity:
 
-- `@saagar210` (write/admin)
+- `@saagpatel` (write/admin)
 
 Backup reviewer capacity:
 
